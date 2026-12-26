@@ -1,0 +1,596 @@
+[
+  {
+    "id": "pg-001",
+    "deck": "postgres",
+    "tag": "MVCC",
+    "title": "Postgres never overwrites a row in place",
+    "body": "In Postgres, an UPDATE writes a brand-new version of the row and leaves the old one behind, and a DELETE does not remove the row immediately either. Each statement reads a snapshot of committed data, so reading never blocks writing and writing never blocks reading. The bill arrives later: dead versions pile up until VACUUM reclaims their space. OpenAI calls this out for heavy-write workloads, noting that copying whole rows on each update causes write amplification, read amplification and table bloat.",
+    "points": [
+      "Each SQL statement sees a snapshot of the database as of some earlier moment.",
+      "Old row versions stay on disk until VACUUM marks the space reusable.",
+      "Write-heavy tables pay for MVCC in bloat and autovacuum tuning.",
+      "OpenAI cites MVCC write amplification as a reason to move write-heavy workloads off Postgres."
+    ],
+    "angle": "When asked why Postgres struggles with update-heavy workloads, explain row versioning and VACUUM debt instead of saying Postgres is slow at writes.",
+    "sources": [
+      {
+        "title": "Concurrency Control: Introduction",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/mvcc-intro.html",
+        "date": "2026"
+      },
+      {
+        "title": "Routine Vacuuming",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/routine-vacuuming.html",
+        "date": "2026"
+      },
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "publisher": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "date": "2026-01-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-002",
+    "deck": "postgres",
+    "tag": "Autovacuum",
+    "title": "Default autovacuum waits too long on big tables",
+    "body": "Autovacuum visits each database about once a minute and vacuums a table once its dead tuples exceed 50 plus 20 percent of its rows. On a 100-million-row table, that means about 20 million dead rows before cleanup starts, which is why large, hot tables bloat. Plain VACUUM runs alongside production traffic and makes space reusable, but rarely returns it to the operating system. VACUUM FULL does shrink the file, yet holds an ACCESS EXCLUSIVE lock throughout. Tune the scale factor per table instead.",
+    "points": [
+      "Defaults: autovacuum_vacuum_threshold 50, scale_factor 0.2, naptime 1 minute, 3 workers.",
+      "Newer versions cap the trigger with autovacuum_vacuum_max_threshold, default 100 million tuples.",
+      "VACUUM FULL blocks every read and write on the table while it runs.",
+      "Docs advise sticking to standard VACUUM and avoiding VACUUM FULL."
+    ],
+    "angle": "Lowering autovacuum_vacuum_scale_factor on a few hot tables is a cheap, concrete answer to table bloat in a scaling discussion.",
+    "sources": [
+      {
+        "title": "Automatic Vacuuming (runtime config)",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/runtime-config-autovacuum.html",
+        "date": "2026"
+      },
+      {
+        "title": "Routine Vacuuming",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/routine-vacuuming.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-003",
+    "deck": "postgres",
+    "tag": "XID wraparound",
+    "title": "32-bit transaction IDs can stop all your writes",
+    "body": "Transaction IDs are 32 bits, so a long-running cluster would wrap around after about four billion transactions. VACUUM prevents that by freezing old rows, marking them visible to every current and future transaction, and each table needs this at least once per two billion transactions. Autovacuum forces a freeze pass at 200 million by default, even when disabled. If warnings are ignored, with three million IDs left Postgres stops assigning new ones and only read-only transactions can start. Notion cited this risk when sharding.",
+    "points": [
+      "autovacuum_freeze_max_age defaults to 200 million transactions.",
+      "Monitor age(datfrozenxid) per database and age(relfrozenxid) per table.",
+      "The error reads: database is not accepting commands that assign new transaction IDs.",
+      "Stalled autovacuum on a huge table is how teams drift toward wraparound."
+    ],
+    "angle": "A strong answer on large single-node Postgres names wraparound as a hard operational ceiling, not just a performance issue.",
+    "sources": [
+      {
+        "title": "Routine Vacuuming",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/routine-vacuuming.html",
+        "date": "2026"
+      },
+      {
+        "title": "Herding elephants: Lessons learned from sharding Postgres at Notion",
+        "publisher": "Notion",
+        "url": "https://www.notion.com/blog/sharding-postgres-at-notion",
+        "date": "2021-10-06"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-004",
+    "deck": "postgres",
+    "tag": "Index types",
+    "title": "Pick the index type by query shape, not habit",
+    "body": "B-tree is the default and handles equality and range queries on sortable data, including BETWEEN and IN. GIN is an inverted index with one entry per element, so it suits arrays, jsonb and full-text search, but updating one row can mean many index inserts. BRIN stores only a min and max per block range, so it is tiny and fits columns that follow physical order, like append-only timestamps. It is lossy: matching ranges are rechecked row by row. Hash supports equality only.",
+    "points": [
+      "GIN's fastupdate pending list speeds writes but slows searches when the list grows.",
+      "BRIN's pages_per_range trades index size against how many blocks it can skip.",
+      "GiST is a framework for geometric and nearest-neighbor searches.",
+      "Each index type only accelerates the operators its operator class supports."
+    ],
+    "angle": "For a time-series or event log table, proposing BRIN on the timestamp instead of a large B-tree shows real Postgres depth.",
+    "sources": [
+      {
+        "title": "Index Types",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/indexes-types.html",
+        "date": "2026"
+      },
+      {
+        "title": "GIN Indexes",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/gin.html",
+        "date": "2026"
+      },
+      {
+        "title": "BRIN Indexes",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/brin.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-005",
+    "deck": "postgres",
+    "tag": "Partial index",
+    "title": "Partial and covering indexes shrink the work",
+    "body": "A partial index stores only rows matching a predicate, so it stays small and many writes skip index maintenance entirely. The catch is that the planner uses it only when the query's WHERE clause provably implies that predicate, and parameterized clauses cannot match. A covering index adds INCLUDE columns so a query can be answered by an index-only scan. That pays off only when most heap pages are marked all-visible; otherwise Postgres visits the table anyway and the extra columns just bloat the index.",
+    "points": [
+      "Classic use: skip indexing a very common value nobody searches for.",
+      "Predicate matching happens at plan time, not run time.",
+      "INCLUDE columns are not part of the search key or the uniqueness check.",
+      "Only B-tree, GiST and SP-GiST support INCLUDE columns."
+    ],
+    "angle": "When a hot query filters a small subset, such as pending jobs, a partial index is the targeted fix over another full index.",
+    "sources": [
+      {
+        "title": "Partial Indexes",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/indexes-partial.html",
+        "date": "2026"
+      },
+      {
+        "title": "Index-Only Scans and Covering Indexes",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/indexes-index-only-scans.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-006",
+    "deck": "postgres",
+    "tag": "EXPLAIN",
+    "title": "In EXPLAIN ANALYZE, compare estimated rows to actual",
+    "body": "Plain EXPLAIN shows the chosen plan; EXPLAIN ANALYZE actually runs the query, so wrap an UPDATE or DELETE in BEGIN and ROLLBACK. Costs are in arbitrary planner units, while actual time is real milliseconds averaged per execution, so multiply by loops to get a node's true total. The docs single out one check as most important: are estimated row counts close to actual ones? Dead-on estimates are unusual in practice. BUFFERS separates shared hits from reads, showing cache versus disk work.",
+    "points": [
+      "Cost and actual time use different units and will not line up.",
+      "A LIMIT can make actual rows far below estimates without anything being wrong.",
+      "In recent versions, ANALYZE turns on BUFFERS automatically.",
+      "Do not extrapolate plans from a small test table to production size."
+    ],
+    "angle": "Walking through a slow query, say you would compare estimated and actual rows per node first, then check buffers for disk reads.",
+    "sources": [
+      {
+        "title": "Using EXPLAIN",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/using-explain.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-007",
+    "deck": "postgres",
+    "tag": "PgBouncer",
+    "title": "Postgres connections are processes, so pool them",
+    "body": "Postgres uses a process-per-user model: every client connection gets its own backend process. OpenAI's Azure instances allow at most 5,000 connections, and putting PgBouncer in front cut their average connection time from 50 ms to 5 ms. Transaction pooling lends a server connection to a client only for one transaction, multiplexing many clients onto few backends. The price is session state. SET, LISTEN, session advisory locks, WITH HOLD cursors and SQL-level PREPARE all break across transactions.",
+    "points": [
+      "Session pooling supports every feature but ties up a server connection for the whole client session.",
+      "Statement pooling forbids multi-statement transactions entirely.",
+      "Protocol-level prepared statements work in transaction mode once max_prepared_statements is non-zero.",
+      "OpenAI runs a separate PgBouncer deployment per replica, co-located by region."
+    ],
+    "angle": "Any design with many app pods on Postgres should include a pooler and note which session features the app must avoid.",
+    "sources": [
+      {
+        "title": "How Connections Are Established",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/connect-estab.html",
+        "date": "2026"
+      },
+      {
+        "title": "PgBouncer features",
+        "publisher": "PgBouncer",
+        "url": "https://www.pgbouncer.org/features.html",
+        "date": "2025"
+      },
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "publisher": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "date": "2026-01-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-008",
+    "deck": "postgres",
+    "tag": "Replication",
+    "title": "Async replicas lag; synchronous commits wait",
+    "body": "Streaming replication is asynchronous by default: the primary commits, and replicas see the change a little later, typically under a second if they keep up. So reading your own write from a replica can miss it. Synchronous replication makes each commit wait for a standby: the default on level waits for its disk flush, remote_apply until the change is queryable there. Every commit then pays at least a network round trip while holding locks, and a crashed synchronous standby can stall commits indefinitely.",
+    "points": [
+      "Quorum syntax, ANY 2 (s1, s2, s3), keeps commits flowing if one standby dies.",
+      "synchronous_commit can be set per transaction, so only critical writes pay.",
+      "VACUUM on the primary can cancel long queries on a standby.",
+      "hot_standby_feedback prevents those cancellations but adds bloat on the primary."
+    ],
+    "angle": "For payments, say which writes need synchronous replication and route read-after-write to the primary; let feeds read slightly stale replicas.",
+    "sources": [
+      {
+        "title": "Log-Shipping Standby Servers",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/warm-standby.html",
+        "date": "2026"
+      },
+      {
+        "title": "Hot Standby",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/hot-standby.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-009",
+    "deck": "postgres",
+    "tag": "WAL",
+    "title": "Checkpoint spacing trades recovery time for WAL volume",
+    "body": "Postgres logs every change to the write-ahead log before touching data files, so commits need not flush data pages. Checkpoints flush dirty pages later: one starts every 5 minutes, or sooner when WAL nears max_wal_size, 1 GB by default. Crash recovery replays WAL from the last checkpoint, so frequent checkpoints shorten recovery. But the first change to each page after a checkpoint logs the whole page, so frequent checkpoints also inflate WAL. checkpoint_completion_target of 0.9 spreads flush I/O across the interval.",
+    "points": [
+      "Recovery after a crash is roll-forward REDO from WAL records.",
+      "Frequent checkpoint warnings in the log mean max_wal_size is too small.",
+      "Setting checkpoint_completion_target to 1.0 risks checkpoints not finishing on time.",
+      "WAL also feeds streaming and logical replication."
+    ],
+    "angle": "Explaining write latency spikes, mention checkpoint I/O bursts and full-page writes as a likely cause before blaming the application.",
+    "sources": [
+      {
+        "title": "Write-Ahead Logging (WAL)",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/wal-intro.html",
+        "date": "2026"
+      },
+      {
+        "title": "WAL Configuration",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/wal-configuration.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-010",
+    "deck": "postgres",
+    "tag": "Partitioning",
+    "title": "Partition so you can drop old data, not delete it",
+    "body": "Declarative partitioning splits one table by range, list or hash. The biggest operational win is retention: dropping or detaching a partition is far faster than a bulk DELETE and creates no VACUUM work. The planner also prunes partitions the WHERE clause rules out. Costs: unique keys must include the partition key, and thousands of partitions slow planning unless most get pruned. Zerodha tested daily partitions; bulk inserts got faster but date-range queries slowed badly, so they kept monthly ones.",
+    "points": [
+      "Docs rule of thumb: partition when a table exceeds the server's physical memory.",
+      "Each partition's metadata loads into every session that touches it.",
+      "Never assume more partitions are better, or fewer.",
+      "Rarely used partitions can move to cheaper storage."
+    ],
+    "angle": "For event or ledger tables with retention rules, time-range partitions turn deletes into metadata operations; pick granularity from query ranges.",
+    "sources": [
+      {
+        "title": "Table Partitioning",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/ddl-partitioning.html",
+        "date": "2026"
+      },
+      {
+        "title": "Working with PostgreSQL",
+        "publisher": "Zerodha Tech",
+        "url": "https://zerodha.tech/blog/working-with-postgresql/",
+        "date": "2021-04-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-011",
+    "deck": "postgres",
+    "tag": "Lock queue",
+    "title": "A waiting ALTER TABLE can block every read",
+    "body": "Many ALTER TABLE forms need an ACCESS EXCLUSIVE lock, the only mode that blocks a plain SELECT. If a long query already holds the table, the ALTER waits, and every later query on that table queues behind the waiting ALTER. GoCardless hit exactly this: a foreign-key migration collided with a long read, API queries piled up, and they lost about 15 seconds of availability. The fix is a short lock_timeout in migrations, so a blocked change fails fast: an aborted deploy beats an outage.",
+    "points": [
+      "The waiter blocks others before it has even acquired the lock.",
+      "Set lock_timeout to a pause your app can tolerate; a timed-out migration can simply run again later.",
+      "Locks are held until the transaction ends, so keep DDL transactions tiny.",
+      "OpenAI enforces a 5-second timeout on schema changes."
+    ],
+    "angle": "Zero-downtime migration questions: mention lock_timeout, CREATE INDEX CONCURRENTLY, and finding long-running queries before running DDL.",
+    "sources": [
+      {
+        "title": "Explicit Locking",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/explicit-locking.html",
+        "date": "2026"
+      },
+      {
+        "title": "Zero-downtime Postgres migrations - the hard parts",
+        "publisher": "GoCardless",
+        "url": "https://gocardless.com/blog/zero-downtime-postgres-migrations-the-hard-parts/",
+        "date": "2024-06"
+      },
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "publisher": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "date": "2026-01-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-012",
+    "deck": "postgres",
+    "tag": "HOT updates",
+    "title": "HOT updates skip index writes if pages have room",
+    "body": "A heap-only tuple, or HOT, update happens when no indexed column changes and the page holding the old row has space for the new version. Then no new index entries are written, and dead intermediate versions can be pruned during normal queries rather than waiting for VACUUM. Tables default to fillfactor 100, fully packed. Lowering it, say to 70, reserves room on each page for updates. Indexing a frequently updated column disqualifies those updates from HOT. Track the ratio in pg_stat_all_tables.",
+    "points": [
+      "BRIN is a summarizing index and does not block HOT.",
+      "Lower fillfactor costs more disk for the same rows.",
+      "Tables that are never updated should keep fillfactor 100.",
+      "Each HOT update avoids adding new index entries."
+    ],
+    "angle": "When a counter or status column is updated constantly, check it is unindexed and lower fillfactor so updates stay HOT.",
+    "sources": [
+      {
+        "title": "Heap-Only Tuples (HOT)",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/storage-hot.html",
+        "date": "2026"
+      },
+      {
+        "title": "CREATE TABLE",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/sql-createtable.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-013",
+    "deck": "postgres",
+    "tag": "Isolation",
+    "title": "Postgres Serializable is optimistic: plan retries",
+    "body": "Read Committed is the default, and each statement sees a fresh snapshot; Read Uncommitted behaves the same. Repeatable Read takes one snapshot per transaction but still allows write skew, so business rules can break without explicit locks. Serializable uses SSI: predicate locks that never block, which track read-write dependencies and abort one conflicting transaction with SQLSTATE 40001. Your application must retry the whole transaction. Keep transactions short and mark them READ ONLY where possible to cut failures.",
+    "points": [
+      "Repeatable Read also aborts on concurrent update of the same row.",
+      "Predicate locks appear in pg_locks as SIReadLock.",
+      "Sequential scans take relation-level predicate locks, raising conflict rates.",
+      "SERIALIZABLE READ ONLY DEFERRABLE is the one Serializable mode that can block."
+    ],
+    "angle": "For double-booking or overdraft questions, propose Serializable plus retry loops, or explicit row locks, and explain why Repeatable Read alone is not enough.",
+    "sources": [
+      {
+        "title": "Transaction Isolation",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/transaction-iso.html",
+        "date": "2026"
+      },
+      {
+        "title": "Concurrency Control: Introduction",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/mvcc-intro.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-014",
+    "deck": "postgres",
+    "tag": "JSONB",
+    "title": "jsonb is flexible, but updates rewrite the whole row",
+    "body": "jsonb stores JSON in a parsed binary format: slightly slower to insert than json text, much faster to query, and indexable with GIN. It drops whitespace, key order and duplicate keys. The default jsonb_ops GIN class supports key-exists operators; jsonb_path_ops is usually much smaller but handles only containment and jsonpath. Under MVCC, changing one key writes a new version of the whole row and locks all of it, so the docs advise small documents that change as a unit.",
+    "points": [
+      "Most applications should choose jsonb over json.",
+      "jsonb_ops indexes every key and value; jsonb_path_ops hashes value paths.",
+      "Large hot documents increase lock contention between updaters.",
+      "jsonb_path_ops makes no index entries for valueless structures like empty objects."
+    ],
+    "angle": "Asked about schemaless data in Postgres, endorse jsonb for sparse attributes but keep hot, independently updated fields as columns.",
+    "sources": [
+      {
+        "title": "JSON Types",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/datatype-json.html",
+        "date": "2026"
+      },
+      {
+        "title": "Routine Vacuuming",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/routine-vacuuming.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-015",
+    "deck": "postgres",
+    "tag": "CDC",
+    "title": "A forgotten replication slot can fill your disk",
+    "body": "Logical decoding turns WAL into a stream of row changes, powering publish/subscribe replication, change data capture and upgrades across major versions. Rows are matched by replica identity, usually the primary key. Schema changes and sequence increments do not replicate, so migrations need manual coordination. The sharp edge is the replication slot: it is crash-safe and retains WAL and needed catalog rows until its consumer reads them. A dead consumer means unbounded WAL growth and, in extreme cases, a shutdown to prevent wraparound.",
+    "points": [
+      "Copy the initial schema by hand, for example with pg_dump --schema-only.",
+      "Large objects are never replicated.",
+      "Slots know nothing about whether their consumer is still alive.",
+      "Drop any slot that is no longer needed."
+    ],
+    "angle": "When proposing CDC into Kafka or a search index, add slot lag monitoring and a runbook for dropping stuck slots.",
+    "sources": [
+      {
+        "title": "Logical Replication",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/logical-replication.html",
+        "date": "2026"
+      },
+      {
+        "title": "Logical Replication Restrictions",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/logical-replication-restrictions.html",
+        "date": "2026"
+      },
+      {
+        "title": "Logical Decoding Concepts",
+        "publisher": "PostgreSQL docs",
+        "url": "https://www.postgresql.org/docs/current/logicaldecoding-explanation.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-016",
+    "deck": "postgres",
+    "tag": "ChatGPT scale",
+    "title": "ChatGPT runs on one Postgres primary, ~50 replicas",
+    "body": "OpenAI's January 2026 post describes the Postgres behind ChatGPT's 800 million users: a single unsharded Azure primary takes every write, while nearly 50 read replicas across regions serve millions of queries per second. Load grew more than 10x in a year, yet p99 client latency stays in the low tens of milliseconds with five-nines availability. The secret is keeping writes small: shardable write-heavy workloads moved to Cosmos DB, new tables are barred, and reads go to replicas wherever possible.",
+    "points": [
+      "Reads inside write transactions stay on the primary.",
+      "Replication lag is kept near zero.",
+      "Cascading replication, to reach over a hundred replicas, was still in testing.",
+      "New workloads default to sharded systems."
+    ],
+    "angle": "A read-heavy service can scale far on one primary plus replicas; shard only the write-heavy parts rather than everything.",
+    "sources": [
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "publisher": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "date": "2026-01-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-017",
+    "deck": "postgres",
+    "tag": "ChatGPT scale",
+    "title": "OpenAI's guardrails for a single-primary Postgres",
+    "body": "Several of OpenAI's Postgres SEVs shared one pattern, an upstream spike: cache failures, an expensive 12-table join, or write storms from launches, all amplified by retries. Their guardrails: cache leasing so one request per missed key hits the database; rate limits at app, pooler, proxy and query layers; idle-in-transaction timeouts so stuck sessions cannot block autovacuum; a 5-second timeout on schema changes, allowing only lightweight changes that avoid table rewrites; and separate instances for low- and high-priority traffic. ImageGen's 10x write spike caused their only recent SEV-0.",
+    "points": [
+      "The ORM can block specific query digests during an incident.",
+      "Complex joins moved into the application layer where possible.",
+      "Backfills are rate-limited and can take over a week.",
+      "Multiple replicas per region stop one failure becoming a regional outage."
+    ],
+    "angle": "When asked how to protect a shared database, list load-shedding layers and cache stampede protection, not just bigger hardware.",
+    "sources": [
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "publisher": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "date": "2026-01-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-018",
+    "deck": "postgres",
+    "tag": "Notion sharding",
+    "title": "Notion chose 480 shards because 480 divides nicely",
+    "body": "By mid-2020, Notion's Postgres monolith was near its limits, with VACUUM stalling and transaction ID wraparound looming. They sharded by workspace ID, since every block belongs to one workspace, into 480 logical shards, each a Postgres schema, spread over 32 physical databases. 480 has many factors, so hosts can grow from 32 to 40 to 48 evenly, while 512 would force doubling. Migration used double writes through an audit log, a roughly three-day backfill, and dark reads comparing old and new before cutover.",
+    "points": [
+      "15 logical shards per physical database at launch.",
+      "Backfill compared record versions so newer data was never overwritten.",
+      "A reverse audit log was ready for rollback but never needed.",
+      "Partition key choice kept most queries inside one shard."
+    ],
+    "angle": "When sharding, pre-split into many logical shards so rebalancing is moving schemas, not resplitting data, and pick a count with many divisors.",
+    "sources": [
+      {
+        "title": "Herding elephants: Lessons learned from sharding Postgres at Notion",
+        "publisher": "Notion",
+        "url": "https://www.notion.com/blog/sharding-postgres-at-notion",
+        "date": "2021-10-06"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-019",
+    "deck": "postgres",
+    "tag": "Figma sharding",
+    "title": "Figma sharded Postgres instead of switching databases",
+    "body": "Figma's database stack grew almost 100x from 2020. Splitting into a dozen vertically partitioned databases bought time, but single tables reached several terabytes and billions of rows, hurting vacuums and nearing RDS IOPS limits. Rather than migrate to CockroachDB, Spanner or Vitess, they sharded RDS Postgres themselves: a Go DBProxy parses and routes queries, tables sharing a key form colos that allow single-shard joins, and logical sharding via views precedes physical moves. Cross-shard transactions stayed unsupported.",
+    "points": [
+      "Vertical partitioning cannot split a single table, which forced horizontal sharding.",
+      "Shard keys are hashed to avoid hotspots from sequential IDs.",
+      "The first table shipped in September 2023, after about nine months.",
+      "Physical failover caused about ten seconds of partial primary unavailability."
+    ],
+    "angle": "Shows the migrate-versus-shard trade-off: keeping Postgres preserves team expertise but means building routing, colocation and ID generation yourself.",
+    "sources": [
+      {
+        "title": "How Figma's databases team lived to tell the scale",
+        "publisher": "Figma",
+        "url": "https://www.figma.com/blog/how-figmas-databases-team-lived-to-tell-the-scale/",
+        "date": "2024-03-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "pg-020",
+    "deck": "postgres",
+    "tag": "Zerodha",
+    "title": "Zerodha shards 20 TB of Postgres with postgres_fdw",
+    "body": "Zerodha's 2021 post describes its Console reporting databases: hundreds of billions of rows, close to 20 TB across four sharded nodes, with about 99 percent of writes landing in nightly end-of-day batches. They denormalize to avoid joins, drop foreign keys for faster bulk imports, disable autovacuum on bulk-loaded databases and run VACUUM ANALYZE by cron. They sharded with postgres_fdw rather than Citus, keeping only the current year on the primary. A throwaway Postgres instance caches each report as its own table.",
+    "points": [
+      "Citus was rejected because it would have meant rewriting hundreds of queries.",
+      "The cache database is dropped and recreated nightly, with fsync off.",
+      "work_mem was raised to about 600 MB from the 4 MB default.",
+      "postgres_fdw cannot parallelize across nodes, so aggregates pay network cost."
+    ],
+    "angle": "Batch-heavy, read-mostly workloads can bend Postgres rules: tune vacuum to the load schedule and trade normalization for scan speed.",
+    "sources": [
+      {
+        "title": "Working with PostgreSQL",
+        "publisher": "Zerodha Tech",
+        "url": "https://zerodha.tech/blog/working-with-postgresql/",
+        "date": "2021-04-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  }
+]

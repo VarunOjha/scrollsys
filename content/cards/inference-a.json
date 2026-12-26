@@ -1,0 +1,454 @@
+[
+  {
+    "id": "inf-001",
+    "deck": "inference",
+    "tag": "Prefill/Decode",
+    "title": "One request, two very different workloads",
+    "body": "Every LLM request runs in two phases. Prefill pushes the whole prompt through the model in parallel, so it keeps the GPU's math units busy and is compute-bound. Decode then emits one token per step, and each step must read the weights and KV cache from memory, so moving bytes dominates and the phase is memory-bandwidth-bound. The two phases want different batch sizes, hardware, and even machines. Most serving tricks, from chunked prefill to disaggregation, exist to stop them from interfering with each other.",
+    "points": [
+      "Prefill: all prompt tokens processed in parallel; saturates GPU compute.",
+      "Decode: autoregressive, one token per step; latency dominated by memory transfers.",
+      "Splitwise calls prompt computation compute-intensive and token generation memory-intensive.",
+      "Prefill drives time to first token; decode drives time per output token."
+    ],
+    "angle": "When asked to size an inference fleet, split the math: prompt-heavy workloads (RAG, long documents) need FLOPs; chat with long answers needs memory bandwidth.",
+    "sources": [
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      },
+      {
+        "title": "Mastering LLM Techniques: Inference Optimization",
+        "publisher": "NVIDIA Technical Blog",
+        "url": "https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/",
+        "date": "2023-11-17"
+      },
+      {
+        "title": "Splitwise: Efficient Generative LLM Inference Using Phase Splitting",
+        "publisher": "arXiv 2311.18677",
+        "url": "https://arxiv.org/abs/2311.18677",
+        "date": "2023-11-30"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-002",
+    "deck": "inference",
+    "tag": "TTFT / TPOT",
+    "title": "Latency is TTFT plus TPOT times output length",
+    "body": "Databricks splits LLM latency into two numbers. Time to first token (TTFT) covers processing the prompt and producing the first token, and is how long a user stares at a blank screen. Time per output token (TPOT) is the decode speed each user sees afterwards. Total latency equals TTFT plus TPOT times tokens generated. Throughput is output tokens per second across all users. Streaming over server-sent events, as OpenAI's API does, shows tokens as they arrive, so users feel TTFT and TPOT rather than total latency.",
+    "points": [
+      "Latency = TTFT + TPOT × number of output tokens.",
+      "Throughput counts output tokens per second across every request on the server.",
+      "OpenAI streams with stream=true over server-sent events (SSE), sending typed delta events.",
+      "Set SLOs per metric: a chatbot needs low TTFT, batch summarization cares about throughput."
+    ],
+    "angle": "In a ChatGPT-style design, state p50/p99 TTFT and TPOT SLOs separately. One latency number hides whether prefill queueing or decode bandwidth is the bottleneck.",
+    "sources": [
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      },
+      {
+        "title": "Streaming API responses",
+        "publisher": "OpenAI API docs",
+        "url": "https://developers.openai.com/api/docs/guides/streaming-responses",
+        "date": "2025"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-003",
+    "deck": "inference",
+    "tag": "KV cache size",
+    "title": "Llama 3.1 8B needs 128 KiB of KV cache per token",
+    "body": "The KV cache stores each layer's key and value vectors for every past token, so decode never recomputes them. Size per token is 2 × layers × kv_heads × head_dim × bytes. Llama 3.1 8B has 32 layers, 8 KV heads and head_dim 128; in bf16 that is 2×32×8×128×2 = 131,072 bytes, or 128 KiB per token. An 8K-token conversation holds 1 GiB; a full 128K context holds 16 GiB for a single user. Memory, not compute, caps how many users share a GPU.",
+    "points": [
+      "The leading 2 is for keys plus values.",
+      "Multiply by tokens and by batch size: the cache grows linearly with both.",
+      "NVIDIA's Llama 2 7B example (32 full heads, 4,096 tokens) comes to about 2 GB.",
+      "Config values from the Llama 3.1 8B config.json on Hugging Face."
+    ],
+    "angle": "Do this arithmetic out loud in an interview: (GPU memory − weights) ÷ (KV bytes per token × average context) gives you the maximum batch per GPU.",
+    "sources": [
+      {
+        "title": "Mastering LLM Techniques: Inference Optimization",
+        "publisher": "NVIDIA Technical Blog",
+        "url": "https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/",
+        "date": "2023-11-17"
+      },
+      {
+        "title": "Meta-Llama-3.1-8B-Instruct config.json (mirror)",
+        "publisher": "Hugging Face",
+        "url": "https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/blob/main/config.json",
+        "date": "2024-07"
+      },
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-004",
+    "deck": "inference",
+    "tag": "PagedAttention",
+    "title": "vLLM pages the KV cache like OS virtual memory",
+    "body": "Early servers reserved one contiguous KV buffer per request sized for the maximum output, and the vLLM team measured 60–80% of that memory wasted on fragmentation and over-reservation. PagedAttention (SOSP 2023) splits the cache into fixed-size blocks, maps each sequence's logical blocks to scattered physical blocks through a block table, and allocates blocks only as tokens are generated. Waste falls under 4%, so more requests fit in a batch. The cost: attention kernels must gather keys and values from non-contiguous memory.",
+    "points": [
+      "Analogy: blocks = pages, tokens = bytes, sequences = processes.",
+      "Parallel samples share prompt blocks via reference counts and copy-on-write, cutting their memory by up to 55%.",
+      "Paper: 2–4× throughput over FasterTransformer and Orca at the same latency.",
+      "Launch blog: up to 24× over Hugging Face Transformers, 3.5× over TGI."
+    ],
+    "angle": "Name PagedAttention when asked why naive GPU serving cannot reach high batch sizes: the limit was memory fragmentation, not FLOPs.",
+    "sources": [
+      {
+        "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention",
+        "publisher": "SOSP 2023 (arXiv 2309.06180)",
+        "url": "https://arxiv.org/abs/2309.06180",
+        "date": "2023-09-12"
+      },
+      {
+        "title": "vLLM: Easy, Fast, and Cheap LLM Serving with PagedAttention",
+        "publisher": "vLLM blog",
+        "url": "https://vllm.ai/blog/2023-06-20-vllm",
+        "date": "2023-06-20"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-005",
+    "deck": "inference",
+    "tag": "Batching",
+    "title": "Continuous batching refills the batch every step",
+    "body": "Static batching holds a batch until its longest sequence finishes, so GPU slots sit idle while short answers wait. Orca (OSDI 2022) introduced iteration-level scheduling: the scheduler forms the batch again on every decode step, returning finished requests immediately and admitting queued ones into freed slots. Orca reported 36.9× the throughput of FasterTransformer on GPT-3 175B at equal latency. Anyscale measured 8× over naive batching from continuous batching alone, and up to 23× with vLLM's memory optimizations added.",
+    "points": [
+      "Also called in-flight batching (NVIDIA) or iteration-level scheduling (Orca).",
+      "Orca's selective batching batches only some operations so variable-length requests can share a step.",
+      "Anyscale benchmark: OPT-13B on one A100 40GB, simulated workload.",
+      "Anyscale also saw lower p50 latency; as load rises and batches fill, fewer slots open and latency climbs."
+    ],
+    "angle": "Any LLM serving design should say 'continuous batching' early. Request-level batching is the classic wrong answer because output lengths vary widely.",
+    "sources": [
+      {
+        "title": "Orca: A Distributed Serving System for Transformer-Based Generative Models",
+        "publisher": "USENIX OSDI 2022",
+        "url": "https://www.usenix.org/conference/osdi22/presentation/yu",
+        "date": "2022-07"
+      },
+      {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "publisher": "Anyscale",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "date": "2023-06-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-006",
+    "deck": "inference",
+    "tag": "Prefix caching",
+    "title": "Shared prompt prefixes should be prefilled once",
+    "body": "System prompts, few-shot examples and multi-turn chat history repeat across requests, so recomputing their KV cache wastes prefill. SGLang's RadixAttention keeps the KV cache of finished requests in a radix tree keyed by tokens, evicts with LRU, and schedules requests to maximize cache hits; the paper reports up to 6.4× higher throughput. vLLM's automatic prefix caching hashes each full block together with every token before it, so identical prefixes map to the same blocks. Cached prefixes cost GPU memory that running requests could use.",
+    "points": [
+      "Reuse cases named by LMSYS: few-shot examples, self-consistency questions, multi-turn chat history.",
+      "vLLM caches only full blocks; freed blocks with reference count 0 are evicted LRU-first.",
+      "Hit rate depends on routing: send a conversation's turns to the same replica.",
+      "Keep stable content (system prompt, tools) at the front of the prompt."
+    ],
+    "angle": "In a chat-system design, pair prefix caching with session-affinity routing; random load balancing across replicas destroys the hit rate.",
+    "sources": [
+      {
+        "title": "SGLang: Efficient Execution of Structured Language Model Programs",
+        "publisher": "arXiv 2312.07104",
+        "url": "https://arxiv.org/abs/2312.07104",
+        "date": "2023-12-12"
+      },
+      {
+        "title": "Fast and Expressive LLM Inference with RadixAttention and SGLang",
+        "publisher": "LMSYS blog",
+        "url": "https://lmsys.org/blog/2024-01-17-sglang/",
+        "date": "2024-01-17"
+      },
+      {
+        "title": "Automatic Prefix Caching",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/design/prefix_caching/",
+        "date": "2025"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-007",
+    "deck": "inference",
+    "tag": "Chunked prefill",
+    "title": "Chunked prefill stops long prompts freezing decodes",
+    "body": "When a 10,000-token prompt arrives, a naive scheduler runs its whole prefill in one step, and every user mid-answer sees a pause. Sarathi-Serve splits prefills into near-equal chunks and packs each chunk alongside ongoing decodes, creating stall-free schedules. It reported 2.6× more serving capacity than vLLM for Mistral-7B on one A100. vLLM now enables chunked prefill by default and prioritizes decodes. The knob is the token budget per step: smaller favors inter-token latency, larger favors time to first token.",
+    "points": [
+      "Sarathi-Serve: up to 3.7× capacity for Yi-34B on two A100s, 5.6× for Falcon-180B with pipeline parallelism.",
+      "vLLM knob: max_num_batched_tokens; 2048 cited as a value for better ITL.",
+      "Stall-free: new requests join a batch without pausing ongoing decodes."
+    ],
+    "angle": "If an interviewer asks why p99 token latency spikes when long prompts arrive, answer: prefill-decode interference, fixed by chunked prefill or by disaggregation.",
+    "sources": [
+      {
+        "title": "Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve",
+        "publisher": "arXiv 2403.02310",
+        "url": "https://arxiv.org/abs/2403.02310",
+        "date": "2024-03-04"
+      },
+      {
+        "title": "Optimization and Tuning",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/configuration/optimization/",
+        "date": "2025"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-008",
+    "deck": "inference",
+    "tag": "Disaggregation",
+    "title": "Run prefill and decode on separate GPU pools",
+    "body": "Colocating prefill and decode lets each phase slow the other, and forces one parallelism setup on both. DistServe (OSDI 2024) assigns the phases to different GPUs, tunes each pool separately, and reports serving 7.4× more requests, or meeting 12.6× tighter SLOs, than colocated systems. Splitwise makes the same split and reports 1.4× throughput at 20% lower cost. The price is moving request state, the KV cache, from the prefill machine to the decode machine, so fast interconnect becomes part of the design.",
+    "points": [
+      "Prefill pool sized for TTFT; decode pool sized for TPOT and memory.",
+      "Splitwise alternative result: 2.35× throughput at the same cost and power budget.",
+      "Each pool can use different hardware suited to compute or memory bandwidth.",
+      "Transfer cost grows with prompt length and KV bytes per token."
+    ],
+    "angle": "Propose disaggregation when TTFT and TPOT SLOs conflict at scale; mention the KV transfer cost or the design looks naive.",
+    "sources": [
+      {
+        "title": "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized LLM Serving",
+        "publisher": "OSDI 2024 (arXiv 2401.09670)",
+        "url": "https://arxiv.org/abs/2401.09670",
+        "date": "2024-01-18"
+      },
+      {
+        "title": "Splitwise: Efficient Generative LLM Inference Using Phase Splitting",
+        "publisher": "arXiv 2311.18677",
+        "url": "https://arxiv.org/abs/2311.18677",
+        "date": "2023-11-30"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-009",
+    "deck": "inference",
+    "tag": "GQA / MQA",
+    "title": "Fewer KV heads shrink the cache directly",
+    "body": "KV cache size scales with the number of key/value heads, not query heads. Multi-query attention keeps a single KV head shared by all query heads, which speeds up decoding but can cost quality. Grouped-query attention (EMNLP 2023) uses an intermediate count; the authors found it nears multi-head quality at MQA-like speed, and multi-head checkpoints can be converted with about 5% of the original pretraining compute. Llama 3.1 8B pairs 32 query heads with 8 KV heads, a 4× smaller cache.",
+    "points": [
+      "GQA with one KV head is MQA; with KV heads = query heads it is standard multi-head attention.",
+      "Less cache per token means bigger batches and less memory read per decode step.",
+      "Ratio of num_attention_heads to num_key_value_heads in config.json gives the saving versus multi-head."
+    ],
+    "angle": "When comparing models for serving cost, check num_key_value_heads in config.json before parameter count; it sets KV memory per user.",
+    "sources": [
+      {
+        "title": "GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints",
+        "publisher": "EMNLP 2023 (arXiv 2305.13245)",
+        "url": "https://arxiv.org/abs/2305.13245",
+        "date": "2023-05-22"
+      },
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      },
+      {
+        "title": "Meta-Llama-3.1-8B-Instruct config.json (mirror)",
+        "publisher": "Hugging Face",
+        "url": "https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/blob/main/config.json",
+        "date": "2024-07"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-010",
+    "deck": "inference",
+    "tag": "MLA",
+    "title": "DeepSeek-V2 caches a compressed latent, not K and V",
+    "body": "GQA shrinks the cache by sharing heads; DeepSeek-V2's Multi-head Latent Attention compresses keys and values jointly into a small latent vector, and only that latent is cached. Compared with DeepSeek 67B, the paper reports a 93.3% smaller KV cache and 5.76× the maximum generation throughput. The model has 236B total parameters, 21B active per token, and a 128K context. The catch: MLA is a pretraining decision. You cannot switch an existing GQA model to it at serving time.",
+    "points": [
+      "MLA targets the decode bottleneck: bytes read per token.",
+      "DeepSeek-V2 also cut training cost 42.5% versus DeepSeek 67B (MoE plus architecture changes).",
+      "Per token, the cache holds one compressed latent instead of full per-head keys and values."
+    ],
+    "angle": "Good example of attacking KV memory in the architecture rather than the serving layer; contrast it with GQA and KV quantization.",
+    "sources": [
+      {
+        "title": "DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model",
+        "publisher": "arXiv 2405.04434",
+        "url": "https://arxiv.org/abs/2405.04434",
+        "date": "2024-05-07"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-011",
+    "deck": "inference",
+    "tag": "KV quantization",
+    "title": "An FP8 KV cache fits twice the tokens of bf16",
+    "body": "Weights get quantized often, but the KV cache can be quantized separately. vLLM stores keys and values in FP8 when you set kv_cache_dtype, which halves cache memory versus 16-bit and lets more tokens and requests fit, raising throughput. Two formats exist: E4M3 and E5M2. Accuracy depends on scaling factors; vLLM recommends calibrating them on a dataset with llm-compressor; otherwise every scale is 1.0. Its docs warn some attention types, such as sliding-window, are more sensitive to KV quantization.",
+    "points": [
+      "1 byte per element instead of 2: per-token KV size halves.",
+      "fp8_e4m3 works on CUDA 11.8+ and ROCm; fp8_e5m2 on CUDA 11.8+.",
+      "Calibrated scales give the best accuracy; uncalibrated is the quick path.",
+      "Evaluate on your own task before shipping."
+    ],
+    "angle": "When memory caps batch size, list KV levers in order of risk: paging, prefix reuse, FP8 KV, then architecture changes like GQA or MLA.",
+    "sources": [
+      {
+        "title": "Quantized KV Cache",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/features/quantization/quantized_kvcache/",
+        "date": "2025"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-012",
+    "deck": "inference",
+    "tag": "KV offloading",
+    "title": "Offload KV cache to CPU and disk to reuse it later",
+    "body": "GPU memory holds only so much KV cache, and LMCache reports the cache users accumulate has grown far beyond GPU capacity. Discarding it forces full prefill when a conversation or document returns. LMCache moves KV out of the GPU and orchestrates it across CPU memory, storage and network tiers, so prefixes are reused across queries and engines; it also ships KV between prefill and decode GPUs. With vLLM it reports up to 15× throughput on multi-round QA and document analysis. Loading must beat recomputing.",
+    "points": [
+      "Works with vLLM and SGLang as an external KV layer.",
+      "Gains are largest for long, repeated contexts: chat history, RAG documents.",
+      "Tiers: GPU memory, CPU memory, storage, network.",
+      "Results are the authors' own benchmarks; measure on your workload."
+    ],
+    "angle": "A ChatGPT-scale design should treat KV cache as a tiered cache (GPU, CPU, SSD) with an eviction policy, not as scratch memory thrown away per request.",
+    "sources": [
+      {
+        "title": "LMCache: An Efficient KV Cache Layer for Enterprise-Scale LLM Inference",
+        "publisher": "arXiv 2510.09665",
+        "url": "https://arxiv.org/abs/2510.09665",
+        "date": "2025-10"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-013",
+    "deck": "inference",
+    "tag": "Preemption",
+    "title": "When KV memory runs out, vLLM evicts and recomputes",
+    "body": "Continuous batching admits requests before knowing how long their outputs will grow, so the KV cache can fill mid-flight. vLLM then preempts requests: it frees their blocks and later resumes them. The default mode is recompute, rerunning prefill, rather than swapping blocks to CPU memory. Either way the preempted users see a latency spike. vLLM's docs suggest giving the cache more memory via gpu_memory_utilization, or lowering max_num_seqs or max_num_batched_tokens so fewer requests share a batch.",
+    "points": [
+      "Preemption trades tail latency for keeping the GPU fully packed.",
+      "Recompute costs compute; swap costs PCIe bandwidth and CPU memory.",
+      "Admission control is a scheduling decision, not only a capacity one."
+    ],
+    "angle": "Explain p99 latency spikes under load: over-admission, then preemption and recompute. Fix with admission limits or more KV memory, not more replicas alone.",
+    "sources": [
+      {
+        "title": "Optimization and Tuning",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/configuration/optimization/",
+        "date": "2025"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-014",
+    "deck": "inference",
+    "tag": "Character.AI",
+    "title": "Character.AI's 33× serving-cost cut targeted KV memory",
+    "body": "In June 2024 Character.AI said it serves about 20,000 queries per second and had cut serving costs at least 33× since its 2022 launch, crediting changes to model architecture, the attention KV cache, and caching between chat turns. Databricks' MixAttention paper tests variants of that design: sliding-window attention in most layers plus KV sharing across layers, where sharing among l layers cuts the cache to 1/l. Databricks found full-attention KV in deeper layers matters more for long-context quality than in early ones.",
+    "points": [
+      "Character.AI claims 13.5× lower cost than building on leading commercial APIs.",
+      "Cost quoted as under one cent per hour of conversation.",
+      "Sliding-window layers store only recent tokens (1,024 in Databricks' tests).",
+      "Over-sharing KV among sliding-window layers hurt long-context results."
+    ],
+    "angle": "Shows that at consumer chat scale, serving cost is set by model design choices about KV memory, decided at training time, not only by serving infrastructure.",
+    "sources": [
+      {
+        "title": "Optimizing AI Inference at Character.AI",
+        "publisher": "Character.AI blog",
+        "url": "https://blog.character.ai/optimizing-ai-inference-at-character-ai",
+        "date": "2024-06-20"
+      },
+      {
+        "title": "Inference-Friendly Models With MixAttention",
+        "publisher": "arXiv 2409.15012 (Databricks)",
+        "url": "https://arxiv.org/abs/2409.15012",
+        "date": "2024-09"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-015",
+    "deck": "inference",
+    "tag": "Batch size",
+    "title": "Bigger batches buy throughput with user latency",
+    "body": "Decode is memory-bound: each step reads the weights once whether it serves one user or many, so batching spreads that cost and raises tokens per second. Anyscale notes throughput is largely set by how big a batch fits in GPU memory. But every request in the batch waits for the whole step, so time per output token rises with batch size. Databricks observes that past the compute-bound point, doubling the batch only adds latency. The operating point is set by your TPOT SLO.",
+    "points": [
+      "Small batch: low TPOT, poor GPU utilization, high cost per token.",
+      "Large batch: high throughput until compute saturates, then latency grows with no gain.",
+      "Larger batches also mean a larger KV cache.",
+      "Benchmark throughput against TPOT and choose the largest batch that meets the SLO."
+    ],
+    "angle": "Offer two tiers in a design: an interactive tier with small batches for chat, and a batch tier with large batches for offline jobs at lower cost.",
+    "sources": [
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      },
+      {
+        "title": "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency",
+        "publisher": "Anyscale",
+        "url": "https://www.anyscale.com/blog/continuous-batching-llm-inference",
+        "date": "2023-06-22"
+      },
+      {
+        "title": "Mastering LLM Techniques: Inference Optimization",
+        "publisher": "NVIDIA Technical Blog",
+        "url": "https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/",
+        "date": "2023-11-17"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  }
+]

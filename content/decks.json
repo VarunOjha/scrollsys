@@ -1,0 +1,6 @@
+[
+  {"id": "postgres", "name": "Postgres deep cuts", "sub": "MVCC, vacuum, indexes, replicas", "color": "#9DB4FF"},
+  {"id": "caching", "name": "Caching", "sub": "Redis, CDN, invalidation", "color": "#A7E3C4"},
+  {"id": "inference", "name": "LLM inference", "sub": "KV cache, batching, quantization", "color": "#FCD38D"},
+  {"id": "digests", "name": "Eng blog digests", "sub": "Zerodha, Zomato, Figma, Discord…", "color": "#F5B5C8"}
+]

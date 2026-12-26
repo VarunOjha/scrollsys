@@ -1,0 +1,498 @@
+[
+  {
+    "id": "inf-016",
+    "deck": "inference",
+    "tag": "Memory math",
+    "title": "A 70B model needs about 140 GB just for FP16 weights",
+    "body": "Weight memory is parameter count times bytes per parameter. Hugging Face's rule of thumb: X billion parameters in bfloat16 need about 2X GB, so Llama-2-70B needs roughly 140 GB before any KV cache. FP8 stores one byte per weight, about 70 GB, which squeezes onto one 80 GB H100 with little headroom. INT4 drops it to about 35 GB. Anything bigger than one GPU forces tensor or pipeline parallelism, and the KV cache and activations still come on top.",
+    "points": [
+      "Bytes per param: FP32 4, FP16/BF16 2, FP8 1, INT4 0.5.",
+      "70B: FP16 ~140 GB, FP8 ~70 GB, INT4 ~35 GB.",
+      "H100 SXM has 80 GB HBM3; H100 NVL has 94 GB.",
+      "The KV cache for long prompts can rival the weights: HF shows 15 GB of KV for a 15.5B model at 16K tokens."
+    ],
+    "angle": "Start every capacity estimate with params x bytes, then add KV cache per token x concurrent tokens. Interviewers want the arithmetic before the architecture.",
+    "sources": [
+      {
+        "title": "Optimizing LLMs for Speed and Memory",
+        "publisher": "Hugging Face Transformers docs",
+        "url": "https://huggingface.co/docs/transformers/main/en/llm_tutorial_optimization",
+        "date": "2023"
+      },
+      {
+        "title": "NVIDIA H100 Tensor Core GPU specifications",
+        "publisher": "NVIDIA",
+        "url": "https://www.nvidia.com/en-us/data-center/h100/",
+        "date": "2023"
+      },
+      {
+        "title": "FP8 W8A8 (LLM Compressor)",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/features/quantization/llm_compressor/fp8/",
+        "date": "2025"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-017",
+    "deck": "inference",
+    "tag": "Roofline",
+    "title": "On H100, decode stays memory-bound below ~300 tokens",
+    "body": "Arithmetic intensity is FLOPs performed per byte moved from memory. In decode, each sequence adds just one token, so every weight byte loaded from HBM feeds only a few FLOPs per sequence in the batch. Google DeepMind's scaling book estimates a bf16 model needs about 295 tokens per batch on an H100 before matmuls turn compute-bound. Attention never gets there during generation, because each sequence reads its own KV cache. On TPU v5e, int8 weights with bf16 math cut the crossover from 240 to 120 tokens.",
+    "points": [
+      "Intensity = FLOPs / bytes; compare to the chip's FLOPs / bandwidth ratio.",
+      "Below the critical batch, HBM bandwidth sets token speed.",
+      "Prefill processes many tokens at once and is typically compute-bound.",
+      "Smaller weights lower the critical batch size."
+    ],
+    "angle": "Explains why batching and quantization help decode but not prefill, and why prefill and decode are often scheduled or even deployed separately.",
+    "sources": [
+      {
+        "title": "How to Scale Your Model, Part 7: All About Transformer Inference",
+        "publisher": "Google DeepMind",
+        "url": "https://jax-ml.github.io/scaling-book/inference/",
+        "date": "2025-02-04"
+      },
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      },
+      {
+        "title": "Mastering LLM Techniques: Inference Optimization",
+        "publisher": "NVIDIA Technical Blog",
+        "url": "https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/",
+        "date": "2023-11-17"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-018",
+    "deck": "inference",
+    "tag": "Cost per token",
+    "title": "Cost per token falls with batch size, until compute binds",
+    "body": "An H100 SXM streams HBM3 at 3.35 TB/s. At batch size 1, each decode step reads every weight, so a 70B model in FP8, about 70 GB, cannot beat roughly 21 ms per token on one GPU. Batching spreads that same read across many sequences, which is why cost per million tokens drops when GPUs stay full. Databricks measured batch 64 on one A100 giving 14x throughput for 4x latency. Once compute-bound, a bigger batch adds latency without adding throughput.",
+    "points": [
+      "Latency floor ~= bytes read per step / HBM bandwidth (70 GB / 3.35 TB/s ~= 21 ms).",
+      "Model Bandwidth Utilization = achieved bandwidth / peak bandwidth.",
+      "PyTorch gpt-fast reached 72% MBU on an A100 for Llama-7B.",
+      "Databricks: large models like Llama2-70B only get good cost/performance at large batch sizes."
+    ],
+    "angle": "Cost per million tokens is mostly GPU-hours over tokens served: push utilization and batch size until your latency SLO is the binding constraint.",
+    "sources": [
+      {
+        "title": "NVIDIA H100 Tensor Core GPU specifications",
+        "publisher": "NVIDIA",
+        "url": "https://www.nvidia.com/en-us/data-center/h100/",
+        "date": "2023"
+      },
+      {
+        "title": "LLM Inference Performance Engineering: Best Practices",
+        "publisher": "Databricks",
+        "url": "https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices",
+        "date": "2023-10-12"
+      },
+      {
+        "title": "Accelerating Generative AI with PyTorch II: GPT, Fast",
+        "publisher": "PyTorch blog",
+        "url": "https://pytorch.org/blog/accelerating-generative-ai-2/",
+        "date": "2024-11-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-019",
+    "deck": "inference",
+    "tag": "GPTQ / AWQ",
+    "title": "4-bit weights speed decode because bytes are the bottleneck",
+    "body": "Weight-only quantization stores weights in 3 or 4 bits and dequantizes them to 16-bit inside the matmul, so activations stay high precision. GPTQ uses approximate second-order information to quantize a 175B model in about four GPU hours, reporting about 3.25x speedup over FP16 on an A100. AWQ finds that protecting about 1% of salient weights, chosen by activation size rather than weight size, removes most error, using per-channel scaling instead of mixed precision. Without fused dequant kernels, though, quantized models can run slower.",
+    "points": [
+      "GPTQ fits OPT-175B on a single GPU for generation.",
+      "AWQ needs no backpropagation or reconstruction, so it generalizes across domains.",
+      "PyTorch gpt-fast: int8 weight-only took Llama-7B from 107 to 157 tok/s.",
+      "Int4 shows more accuracy loss than int8; group-wise scales (e.g. 32) help."
+    ],
+    "angle": "Weight-only quantization targets memory-bound, small-batch decode. At large batch sizes the matmuls turn compute-bound and dequantization overhead matters more.",
+    "sources": [
+      {
+        "title": "GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers (Frantar et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2210.17323",
+        "date": "2022-10-31"
+      },
+      {
+        "title": "AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration (Lin et al.)",
+        "publisher": "arXiv / MLSys 2024",
+        "url": "https://arxiv.org/abs/2306.00978",
+        "date": "2023-06-01"
+      },
+      {
+        "title": "Accelerating Generative AI with PyTorch II: GPT, Fast",
+        "publisher": "PyTorch blog",
+        "url": "https://pytorch.org/blog/accelerating-generative-ai-2/",
+        "date": "2024-11-14"
+      },
+      {
+        "title": "Optimizing LLMs for Speed and Memory",
+        "publisher": "Hugging Face Transformers docs",
+        "url": "https://huggingface.co/docs/transformers/main/en/llm_tutorial_optimization",
+        "date": "2023"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-020",
+    "deck": "inference",
+    "tag": "FP8 W8A8",
+    "title": "FP8 W8A8 halves memory and runs on faster tensor cores",
+    "body": "W8A8 quantizes both weights and activations to FP8, so the matmul itself runs on FP8 tensor cores instead of dequantizing back to 16-bit. vLLM documents a 2x cut in model memory and up to 1.6x throughput with minimal accuracy impact. NVIDIA lists the H100 SXM at 3,958 FP8 TFLOPS versus 1,979 for FP16, both with sparsity. The catch is hardware: FP8 compute needs compute capability 8.9 or newer, meaning Ada, Hopper or Blackwell. Ampere gets only weight-only FP8 via Marlin kernels.",
+    "points": [
+      "Recommended scheme: static per-channel weight scales, dynamic per-token activation scales.",
+      "Dynamic scales are computed each forward pass, which limits latency gains.",
+      "Turing/Ampere GPUs support only W8A16 (weight-only FP8) via Marlin kernels."
+    ],
+    "angle": "On Hopper, FP8 is often the default first step: close to lossless, half the memory, and it helps both prefill and decode.",
+    "sources": [
+      {
+        "title": "FP8 W8A8 (LLM Compressor)",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/features/quantization/llm_compressor/fp8/",
+        "date": "2025"
+      },
+      {
+        "title": "NVIDIA H100 Tensor Core GPU specifications",
+        "publisher": "NVIDIA",
+        "url": "https://www.nvidia.com/en-us/data-center/h100/",
+        "date": "2023"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-021",
+    "deck": "inference",
+    "tag": "KV cache quant",
+    "title": "Shrinking the KV cache lets you fit bigger batches",
+    "body": "At long contexts, the KV cache rather than the weights caps how many requests fit on a GPU. vLLM can store it in FP8 using kv_cache_dtype fp8_e4m3 or fp8_e5m2, one byte per value instead of two, so more tokens fit; scales calibrated on a dataset give the best accuracy, while uncalibrated scales default to 1.0. KIVI goes to 2 bits, quantizing keys per channel and values per token, and reports 2.6x lower peak memory, up to 4x larger batches and 2.35-3.47x throughput.",
+    "points": [
+      "KV bytes per token = 2 x layers x heads x head_dim x bytes per value.",
+      "FP8 KV roughly halves cache size versus FP16.",
+      "KIVI is tuning-free and was tested on Llama, Falcon and Mistral."
+    ],
+    "angle": "When a design is KV-bound (long chats, RAG), KV quantization raises concurrency without touching weights. Validate quality on long-context evals first.",
+    "sources": [
+      {
+        "title": "Quantized KV Cache",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/features/quantization/quantized_kvcache/",
+        "date": "2025"
+      },
+      {
+        "title": "KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache (Liu et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2402.02750",
+        "date": "2024-02-05"
+      },
+      {
+        "title": "Mastering LLM Techniques: Inference Optimization",
+        "publisher": "NVIDIA Technical Blog",
+        "url": "https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/",
+        "date": "2023-11-17"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-022",
+    "deck": "inference",
+    "tag": "Spec decoding",
+    "title": "A small model drafts, the big model verifies in one pass",
+    "body": "Speculative decoding lets a cheap draft model propose several tokens, then the target model scores them all in one forward pass, costing about the same as generating one token. A modified rejection sampling step keeps the output distribution identical to the target model's. Leviathan et al. reported 2-3x on T5-XXL with no retraining; Chen et al. got 2-2.5x on the 70B Chinchilla. The catch is load: vLLM measured 1.4-1.8x slowdowns at high QPS, when spare compute is gone.",
+    "points": [
+      "Works because decode leaves GPU compute idle while waiting on memory.",
+      "Speedup depends on how often the draft matches the target.",
+      "vLLM saw up to 1.5x with a draft model on ShareGPT, Llama3-70B on 4xH100.",
+      "Prompt lookup (n-gram) drafts reached 2.8x on summarization, where output copies input."
+    ],
+    "angle": "Turn speculation on for latency-sensitive, low-batch traffic and off (or adaptive) at peak load; it trades spare compute for lower latency.",
+    "sources": [
+      {
+        "title": "Fast Inference from Transformers via Speculative Decoding (Leviathan et al.)",
+        "publisher": "arXiv / ICML 2023",
+        "url": "https://arxiv.org/abs/2211.17192",
+        "date": "2022-11-30"
+      },
+      {
+        "title": "Accelerating Large Language Model Decoding with Speculative Sampling (Chen et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2302.01318",
+        "date": "2023-02-02"
+      },
+      {
+        "title": "How Speculative Decoding Boosts vLLM Performance by up to 2.8x",
+        "publisher": "vLLM blog",
+        "url": "https://vllm.ai/blog/2024-10-17-spec-decode",
+        "date": "2024-10-17"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-023",
+    "deck": "inference",
+    "tag": "Medusa / EAGLE",
+    "title": "Medusa and EAGLE speculate without a separate draft model",
+    "body": "A separate draft model means hosting, matching and versioning a second model. Medusa instead adds extra decoding heads that predict several future tokens, then checks multiple candidate continuations at once with tree attention. Medusa-1, trained on a frozen backbone, gives over 2.2x; jointly trained Medusa-2 reaches 2.3-3.6x but needs a special recipe to keep quality. EAGLE drafts at the feature level, extrapolating second-to-top-layer hidden states, and reports 2.7-3.5x lower latency on LLaMA2-Chat 70B while preserving the output distribution.",
+    "points": [
+      "Medusa-1 is lossless; Medusa-2 fine-tunes the backbone too.",
+      "EAGLE also feeds the next token in to resolve feature uncertainty.",
+      "EAGLE reports doubled throughput on LLaMA2-Chat 70B.",
+      "vLLM supports Medusa, EAGLE and MLPSpeculator-style heads."
+    ],
+    "angle": "Heads trained on the target model avoid vocabulary mismatch and a second deployment, at the cost of training per target model.",
+    "sources": [
+      {
+        "title": "Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads (Cai et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2401.10774",
+        "date": "2024-01-19"
+      },
+      {
+        "title": "EAGLE: Speculative Sampling Requires Rethinking Feature Uncertainty (Li et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2401.15077",
+        "date": "2024-01-26"
+      },
+      {
+        "title": "How Speculative Decoding Boosts vLLM Performance by up to 2.8x",
+        "publisher": "vLLM blog",
+        "url": "https://vllm.ai/blog/2024-10-17-spec-decode",
+        "date": "2024-10-17"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-024",
+    "deck": "inference",
+    "tag": "FlashAttention",
+    "title": "FlashAttention wins by moving fewer bytes, not fewer FLOPs",
+    "body": "Standard attention writes the full N-by-N score matrix to HBM and reads it back for the softmax. FlashAttention tiles queries, keys and values into blocks that fit in on-chip SRAM, computes softmax incrementally with running normalization statistics, and never materializes the full matrix. It is exact, not an approximation. It does extra FLOPs recomputing those statistics, yet runs faster because HBM traffic drops: 3x on GPT-2 training at 1K tokens. Attention memory now grows linearly with sequence length, not quadratically.",
+    "points": [
+      "IO-aware: optimizes reads and writes between HBM and SRAM.",
+      "Hugging Face: 40 heads at 16K tokens need 19 GB just for QK^T in naive attention.",
+      "Outputs are numerically identical to standard attention.",
+      "Enabled the first Transformers to beat chance on Path-X (16K)."
+    ],
+    "angle": "A classic example that on GPUs, data movement, not arithmetic, is often the real cost. Count bytes before FLOPs.",
+    "sources": [
+      {
+        "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness (Dao et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2205.14135",
+        "date": "2022-05-27"
+      },
+      {
+        "title": "Optimizing LLMs for Speed and Memory",
+        "publisher": "Hugging Face Transformers docs",
+        "url": "https://huggingface.co/docs/transformers/main/en/llm_tutorial_optimization",
+        "date": "2023"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-025",
+    "deck": "inference",
+    "tag": "FA2 / FA3",
+    "title": "FlashAttention-3 exploits Hopper's asynchronous hardware",
+    "body": "FlashAttention-2 kept the tiling idea but cut non-matmul FLOPs, parallelized across thread blocks even for a single head, and split work better between warps. That roughly doubled speed, reaching 50-73% of A100 peak versus 25-40% before. On H100, though, it used only about 35%. FlashAttention-3 adds warp specialization that overlaps TMA data movement with tensor core math, interleaves softmax with block matmuls, and supports FP8, reaching 740 TFLOPS in FP16, about 75% utilization.",
+    "points": [
+      "FA2 reached 225 TFLOPs/s per A100 in GPT-style training.",
+      "FA3 is 1.5-2.0x faster than FA2 on H100.",
+      "FA3 FP8 approaches 1.2 PFLOPs/s with 2.6x lower error than a baseline FP8 attention.",
+      "Each new GPU generation needs kernels rewritten for its features."
+    ],
+    "angle": "Kernel speed is hardware-specific: an algorithm tuned for A100 can leave half an H100 idle. Check that your serving stack uses Hopper-specific kernels.",
+    "sources": [
+      {
+        "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning (Dao)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2307.08691",
+        "date": "2023-07-17"
+      },
+      {
+        "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision (Shah et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2407.08608",
+        "date": "2024-07-11"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-026",
+    "deck": "inference",
+    "tag": "TP / PP / EP",
+    "title": "Tensor parallel inside a node, pipeline across nodes",
+    "body": "Tensor parallelism splits each layer's matrices across GPUs, so every layer needs collective communication; vLLM recommends it within a node and warns it gets expensive without NVLink. Pipeline parallelism gives each GPU a contiguous chunk of layers and is vLLM's choice for spanning nodes. Its rule of thumb is TP equal to GPUs per node and PP equal to node count, so two 8-GPU nodes run TP=8, PP=2. Expert parallelism spreads MoE experts across GPUs; DeepSeek-V3 decodes with EP320, one expert per GPU.",
+    "points": [
+      "TP shards layers horizontally; PP shards the model vertically by layers.",
+      "Multi-node TP needs fast links such as InfiniBand.",
+      "TP is what cuts single-request latency: it splits one token's work across several GPUs' memory bandwidth.",
+      "vLLM supports data-parallel attention with expert-parallel MoE layers."
+    ],
+    "angle": "Map the parallelism to the interconnect: chatty TP on NVLink, PP across the slower network, EP when the model is MoE.",
+    "sources": [
+      {
+        "title": "Parallelism and Scaling",
+        "publisher": "vLLM docs",
+        "url": "https://docs.vllm.ai/en/latest/serving/parallelism_scaling.html",
+        "date": "2025"
+      },
+      {
+        "title": "Mastering LLM Techniques: Inference Optimization",
+        "publisher": "NVIDIA Technical Blog",
+        "url": "https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/",
+        "date": "2023-11-17"
+      },
+      {
+        "title": "DeepSeek-V3 Technical Report",
+        "publisher": "arXiv / DeepSeek-AI",
+        "url": "https://arxiv.org/abs/2412.19437",
+        "date": "2024-12-27"
+      },
+      {
+        "title": "Accelerating Generative AI with PyTorch II: GPT, Fast",
+        "publisher": "PyTorch blog",
+        "url": "https://pytorch.org/blog/accelerating-generative-ai-2/",
+        "date": "2024-11-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-027",
+    "deck": "inference",
+    "tag": "MoE serving",
+    "title": "MoE: compute for active params, memory for all of them",
+    "body": "A Mixture-of-Experts layer routes each token to a few experts, so compute follows active parameters while memory must hold every expert. Mixtral 8x7B has 46.7B total parameters but uses 12.9B per token, with a router picking 2 of 8 experts; Mistral says it runs at the speed and cost of a 12.9B model. DeepSeek-V3 has 671B total and 37B active. The bill arrives as memory and communication: DeepSeek's decode deployment spans 320 GPUs, with redundant copies of hot experts to balance load.",
+    "points": [
+      "Mixtral needs memory for 46.7B params even though each token touches 12.9B.",
+      "DeepSeek-V3 prefill unit: 4 nodes, 32 GPUs, EP32.",
+      "Decode unit: 40 nodes, 320 GPUs, attention TP4 with DP80.",
+      "Hot experts are duplicated and rebalanced from load statistics."
+    ],
+    "angle": "MoE trades cheap FLOPs for large memory and all-to-all traffic. DeepSeek picks EP32 for prefill so each expert gets a big batch; at decode, per-expert batches stay small (usually under 256 tokens).",
+    "sources": [
+      {
+        "title": "Mixtral of experts",
+        "publisher": "Mistral AI",
+        "url": "https://mistral.ai/news/mixtral-of-experts",
+        "date": "2023-12-11"
+      },
+      {
+        "title": "DeepSeek-V3 Technical Report",
+        "publisher": "arXiv / DeepSeek-AI",
+        "url": "https://arxiv.org/abs/2412.19437",
+        "date": "2024-12-27"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-028",
+    "deck": "inference",
+    "tag": "CUDA graphs",
+    "title": "At batch 1, the CPU can bottleneck a GPU",
+    "body": "PyTorch's gpt-fast found naive Llama-7B decoding on an A100 ran at 25.5 tokens/s because it was CPU-overhead bound: Python launched kernels slower than the GPU finished them. torch.compile in reduce-overhead mode applies CUDA graphs to cut launch overhead and generates its own fused kernels. With a static, preallocated KV cache so shapes never change, throughput reached 107 tokens/s, over 4x. The trade-off: graphs want fixed shapes, so the variable-length prefill needs a separate compilation strategy.",
+    "points": [
+      "Overhead-bound: GPU waits on the CPU between tiny kernels.",
+      "At batch 1 every matmul is a matrix-vector product, fully memory-bound.",
+      "Unfused int8 dequant was slower than fp16; with fused kernels int8 ran 50% faster.",
+      "Full stack (compile, int4, speculative) reached 241 tok/s on Llama-7B."
+    ],
+    "angle": "Before buying GPUs, profile: small-batch decode is often limited by launch overhead, which graphs and fusion fix in software.",
+    "sources": [
+      {
+        "title": "Accelerating Generative AI with PyTorch II: GPT, Fast",
+        "publisher": "PyTorch blog",
+        "url": "https://pytorch.org/blog/accelerating-generative-ai-2/",
+        "date": "2024-11-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-029",
+    "deck": "inference",
+    "tag": "Structured output",
+    "title": "JSON mode costs a grammar check on every token",
+    "body": "Constrained decoding enforces a grammar, such as a JSON schema, by allowing only tokens that keep the output valid. With a context-free grammar, that means checking vocabulary tokens against the grammar's stack states at every step, which adds overhead to each token. XGrammar splits tokens into context-independent ones, checked ahead of time, and context-dependent ones checked at runtime with a persistent stack. It overlaps grammar work with GPU execution and reports up to 100x speedup over prior engines, with near-zero end-to-end overhead.",
+    "points": [
+      "Overhead comes from per-token vocabulary checks, not the model.",
+      "Precomputing context-independent tokens removes most runtime work.",
+      "Grammar transformations expand context so more tokens can be prechecked.",
+      "Grammar engine co-designed with the inference engine to run alongside the GPU."
+    ],
+    "angle": "Structured output is a serving feature with a CPU cost; at high QPS, a slow grammar engine shows up as tail latency even with idle GPUs.",
+    "sources": [
+      {
+        "title": "XGrammar: Flexible and Efficient Structured Generation Engine for Large Language Models (Dong et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2411.15100",
+        "date": "2024-11-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "inf-030",
+    "deck": "inference",
+    "tag": "Multi-LoRA",
+    "title": "One base model can serve thousands of LoRA adapters",
+    "body": "LoRA fine-tunes share one base model, so a multi-tenant service should not load a full model per customer. Punica batches requests for different adapters through a single CUDA kernel while each GPU keeps one base model copy, reporting 12x throughput over prior serving systems for about 2 ms extra per token. S-LoRA keeps all adapters in host memory, pages active ones into a unified GPU pool shared with the KV cache, and serves thousands of adapters with up to 4x more throughput.",
+    "points": [
+      "S-LoRA compares against HuggingFace PEFT and vLLM with basic LoRA support.",
+      "Unified Paging handles adapters of different ranks and KV of different lengths, cutting fragmentation.",
+      "Custom kernels batch heterogeneous adapters in one pass.",
+      "Punica adds a scheduler to consolidate multi-tenant LoRA load."
+    ],
+    "angle": "For per-customer fine-tunes, design for one base model plus paged adapters, not one deployment per tenant.",
+    "sources": [
+      {
+        "title": "Punica: Multi-Tenant LoRA Serving (Chen et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2310.18547",
+        "date": "2023-10-28"
+      },
+      {
+        "title": "S-LoRA: Serving Thousands of Concurrent LoRA Adapters (Sheng et al.)",
+        "publisher": "arXiv",
+        "url": "https://arxiv.org/abs/2311.03285",
+        "date": "2023-11-06"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  }
+]

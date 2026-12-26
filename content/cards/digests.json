@@ -1,0 +1,290 @@
+[
+  {
+    "id": "dg-001",
+    "deck": "digests",
+    "tag": "Zerodha Postgres",
+    "title": "Zerodha sharded 20 TB of Postgres in two hours",
+    "body": "Zerodha's Console reporting databases hold hundreds of billions of rows, close to 20 TB across four nodes, and 99% of writes land at night in end-of-day processing. The team denormalized to avoid JOINs, dropped foreign keys to speed bulk imports, and partitioned monthly because most reports span a month. They rejected Citus, which would have forced rewriting hundreds of queries, and used postgres_fdw to move older financial years onto smaller shards. Cutover took under two hours, with no schema changes. Lesson: better indexing usually beats a distributed database.",
+    "points": [
+      "Autovacuum is off; a nightly cron runs VACUUM ANALYZE on hot partitions after the bulk load.",
+      "work_mem is about 600 MB (default 4 MB); memory risk scales with work_mem times max_connections.",
+      "A separate Postgres hot cache writes each report query result into its own table, tens of millions per day, dropped nightly.",
+      "postgres_fdw cost: large-range aggregations pay network transfer and lose cross-node parallelism."
+    ],
+    "angle": "A counter to sharding early: when writes are batched and off-peak, schema design plus fdw-based archival shards can carry a 20 TB Postgres a long way.",
+    "sources": [
+      {
+        "title": "Working with PostgreSQL",
+        "publisher": "Zerodha Tech Blog",
+        "url": "https://zerodha.tech/blog/working-with-postgresql/",
+        "date": "2021-04-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-002",
+    "deck": "digests",
+    "tag": "Kite caching",
+    "title": "Kite serves every screen from a dumb Redis cache",
+    "body": "Everything shown on Kite, Zerodha's trading platform, from orders to positions to portfolio, comes from a hot Redis cache. A GET does an O(1) lookup and writes the stored bytes straight to the HTTP response, with no JSON serialization on the hot path. It works because a trading app mostly shows one day's data, which fits in a few hundred GB of RAM. Kite also sends ETags, kept per user in Redis, and answers 304 when nothing changed, saving terabytes of bandwidth monthly. Lesson: cache dumbly.",
+    "points": [
+      "A separate asynchronous service fills Redis; the request path only reads bytes.",
+      "Disk persistence is off on cache instances; multiple independent instances provide availability.",
+      "Deleting the ETag on invalidation forces the next request to get a full 200 response.",
+      "Same post: most scaling bottlenecks are the database, so cut round trips on hot paths."
+    ],
+    "angle": "In a read-heavy design, propose precomputed response bytes in a cache plus ETag/304 on APIs; name the invalidation trigger and what the cache rebuild costs.",
+    "sources": [
+      {
+        "title": "Scaling with common sense",
+        "publisher": "Zerodha Tech Blog",
+        "url": "https://zerodha.tech/blog/scaling-with-common-sense/",
+        "date": "2020-06-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-003",
+    "deck": "digests",
+    "tag": "Batch pipeline",
+    "title": "1.5M signed PDFs went from 8 hours to 25 minutes",
+    "body": "After each trading day Zerodha must generate, sign, and email a contract-note PDF to every user who traded, 1.5 million-plus on a normal day, before the next session. The old single-server pipeline took 7 to 8 hours. The rebuild chains independent jobs (process data, render, sign, email) across worker pools, with Redis holding job state. Rendering moved from headless Chrome to LaTeX, then Typst: a 2,000-page note takes about a minute, versus 18 on LaTeX. S3 throttled them until keys were spread across ten fixed prefixes. Total: about 25 minutes.",
+    "points": [
+      "Sortable ksuid keys shared a prefix, so requests hit one S3 partition despite looking unique.",
+      "EFS hit its operation limit on many small files; S3 was cheaper and chosen.",
+      "A fresh Nomad cluster is provisioned every midnight for the batch, then torn down.",
+      "Failed users get targeted retries by reading job status from Redis."
+    ],
+    "angle": "For a deadline-bound batch job, split stages into a job chain with independent worker pools, and watch hidden shared limits like object-store key prefixes.",
+    "sources": [
+      {
+        "title": "1.5+ million PDFs in 25 minutes",
+        "publisher": "Zerodha Tech Blog",
+        "url": "https://zerodha.tech/blog/1-5-million-pdfs-in-25-minutes/",
+        "date": "2024-02-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-004",
+    "deck": "digests",
+    "tag": "Blob storage",
+    "title": "Zerodha built a blob store from many SQLite files",
+    "body": "Kite stores user chart layouts and workspaces as blobs, mostly JSON, from a few KB to several MB; writes are half the traffic. The old single-node store, SSDB, was unmaintained and forced a 1 MB cap. Zerodha built Blobasaur, a Rust server speaking the Redis protocol over multiple SQLite files. Keys map to shards by consistent hashing, and each shard's single writer batches pending writes into one transaction. In a write-only benchmark, 16 shards gave 3.3x the write throughput of one. Durability is relaxed; the data is non-critical.",
+    "points": [
+      "SQLite in WAL mode allows concurrent readers but one writer, hence many shard files per node.",
+      "zstd shrank average production payloads from 63.6 KiB to 5.5 KiB, about 11x.",
+      "Rejected: ScyllaDB, Postgres BYTEA, SeaweedFS, S3 (per-request latency and cost at 50% writes).",
+      "TTL lives in an expires_at column with a partial index; a background worker reaps expired rows."
+    ],
+    "angle": "Shows how to get write concurrency from a single-writer engine: partition into shards and group-commit per shard. State the durability you are trading away.",
+    "sources": [
+      {
+        "title": "Distributed, high-performance blob storage on SQLite",
+        "publisher": "Zerodha Tech Blog",
+        "url": "https://zerodha.tech/blog/high-performance-distributed-blob-storage/",
+        "date": "2026-11-19"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-005",
+    "deck": "digests",
+    "tag": "Zomato billing",
+    "title": "Zomato moved billing from TiDB to one DynamoDB table",
+    "body": "Zomato's billing platform keeps ledgers and payouts for food delivery, Blinkit, and Hyperpure, processing around 10 million events a day. On self-managed TiDB the cluster grew from 5 to 25 nodes, large tables slowed, and peaks like New Year's Eve needed manual overprovisioning. They moved to DynamoDB with a single-table adjacency-list design. The partition key combines merchant ID, payout cycle, and business vertical to spread load. A phased dual-write migration avoided downtime. Throughput rose from 2,000 to 8,000 requests per minute, response time fell 90%, and monthly cost halved.",
+    "points": [
+      "Adding a bigger node to a balanced TiDB cluster made it the write primary and spiked its CPU.",
+      "GSI keys got a suffix, index-key_division-number, so secondary-index traffic also spreads evenly.",
+      "Single-table design lets one read fetch all related entities instead of many joined queries.",
+      "Services talk through Kafka; the billing platform both consumes orders and produces ledgers."
+    ],
+    "angle": "A clear example of trading SQL flexibility for predictable latency: design keys from access patterns and add composite or suffixed keys to avoid hot partitions.",
+    "sources": [
+      {
+        "title": "Unlocking performance, scalability, and cost-efficiency of Zomato's Billing Platform by switching from TiDB to DynamoDB",
+        "publisher": "Zomato Blog",
+        "url": "https://www.zomato.com/blog/switching-from-tidb-to-dynamodb",
+        "date": "2024-01-11"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-006",
+    "deck": "digests",
+    "tag": "Peak readiness",
+    "title": "Zomato rehearses New Year's Eve before it happens",
+    "body": "On New Year's Eve 2023 Zomato peaked at 8,400 orders per minute and 80.92 million requests per minute. The real work happened beforehand. An in-house benchmarking platform ran 14,000 minutes of load tests across over 100 services, reaching 50 million requests per minute and aborting automatically on critical alerts. Chaos tests injected upstream latency, cache misses, and kill-switch activations to confirm degraded modes kept core ordering alive. On the night, SRE prescaled to 11,000 EC2 instances. Lesson: test the peak in advance, and make low-tier dependencies switchable off.",
+    "points": [
+      "Benchmarks used read-only or safe-write traffic, isolated from production, with gradual ramps for autoscaling.",
+      "ElastiCache reached 35 TB in memory, about 1 billion GETs per minute at peak.",
+      "Kafka handled 450+ million messages per minute; RDS served 610k selects per second.",
+      "Pre-event reviews covered slow queries, past incidents, alert gaps, and kill switches."
+    ],
+    "angle": "When asked about a known traffic spike, talk about prescaling, load-test rehearsal, kill switches, and degraded modes, not just autoscaling.",
+    "sources": [
+      {
+        "title": "A Tale of Scale: Behind the Scenes at Zomato Tech for NYE 2023",
+        "publisher": "Zomato Blog",
+        "url": "https://www.zomato.com/blog/a-tale-of-scale-behind-the-scenes-at-zomato-tech-for-nye-2023",
+        "date": "2024-02-29"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-007",
+    "deck": "digests",
+    "tag": "Real-time MQTT",
+    "title": "Zomato added MQTT so restaurant orders always ring",
+    "body": "A new order must ring a restaurant device. Zomato's sockets only reached devices connected at that instant, so they added MQTT through an EMQX broker alongside push notifications, never replacing them. Backend-provisioned sessions let settings change without app releases. Two fixes mattered: per-user topics sent every order to every device, so they moved to per-device topics; and raising the keepalive multiplier from 1.5 to 10 cut daily connects from about 57 million to 19 million. One November day, MQTT missed 0.7% of Android orders; sockets missed 23.4%.",
+    "points": [
+      "Publishing runs on a detached path; MQTT can never delay or fail the push request.",
+      "Devices log in with a JWT bound to one client ID and an exact topic list.",
+      "One 3-second deadline shared across a fan-out starved later publishes; each now gets 5 seconds.",
+      "Web still misses 7.7%: each page load gets a new device ID and topic."
+    ],
+    "angle": "For a notification design, add a second channel as purely additive, measure delivery per channel, and keep connection settings server-controlled.",
+    "sources": [
+      {
+        "title": "When the Order Must Ring: Building a Real-Time MQTT Channel for Restaurant Partners",
+        "publisher": "Zomato Blog",
+        "url": "https://www.zomato.com/blog/when-the-order-must-ring-building-a-real-time-mqtt-channel-for-restaurant-partners",
+        "date": "2026-12-07"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-008",
+    "deck": "digests",
+    "tag": "Logging at scale",
+    "title": "Zomato swapped Elasticsearch for ClickHouse logs",
+    "body": "Zomato's services produced up to 150 million log lines a minute, over 50 TB a day uncompressed, and self-hosted Elasticsearch had become costly to run. The replacement, LogStore, runs on ClickHouse. Go workers batch up to 20,000 messages per table with at most 5 seconds of lag. Common fields become columns; everything else goes into a map column. Token bloom-filter indexes skip blocks that cannot match a text search. Replication was dropped because data already sits on S3 and backed-up disks. Estimated savings: over a million dollars a year.",
+    "points": [
+      "Native format inserts were about 1.8x faster than HTTP.",
+      "Data moves to a cold tier after 24 hours and is deleted after 3 months.",
+      "A structured-logging SDK lets users filter on fields like user_id instead of LIKE scans.",
+      "Throttling kills runaway queries so one bad search cannot starve everyone."
+    ],
+    "angle": "For a logging system design, explain batching inserts, a hybrid fixed-plus-map schema, skip indexes over inverted indexes, and hot/cold tiering by age.",
+    "sources": [
+      {
+        "title": "Building a cost-effective logging platform using Clickhouse for petabyte scale",
+        "publisher": "Zomato Blog",
+        "url": "https://www.zomato.com/blog/building-a-cost-effective-logging-platform-using-clickhouse-for-petabyte-scale",
+        "date": "2023-07-20"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-009",
+    "deck": "digests",
+    "tag": "Figma sharding",
+    "title": "Figma sharded logically before moving any data",
+    "body": "Figma's database stack grew almost 100x since 2020. After splitting into a dozen vertically partitioned Postgres databases, they built horizontal sharding on RDS rather than migrate to CockroachDB, Spanner, or Vitess. Related tables share a shard key in groups called colos, so joins and transactions within one key still work. Routing hashes the key to avoid hotspots from sequential IDs. Postgres views made tables act sharded before data moved, and a Go proxy, DBProxy, routes SQL. The first sharded table shipped in September 2023 with ten seconds of partial availability.",
+    "points": [
+      "Queries without a shard key become scatter-gathers, each costing as much as on the unsharded database.",
+      "Hash routing makes range scans on the shard key inefficient, an accepted trade-off.",
+      "Shadow planning on live traffic chose which SQL subset DBProxy had to support.",
+      "One-way migrations were avoided; logical sharding rolls back with a config change."
+    ],
+    "angle": "Separating logical from physical sharding is a strong interview move: prove routing and query compatibility first, then do the risky data split.",
+    "sources": [
+      {
+        "title": "How Figma's databases team lived to tell the scale",
+        "publisher": "Figma Blog",
+        "url": "https://www.figma.com/blog/how-figmas-databases-team-lived-to-tell-the-scale/",
+        "date": "2024-03-14"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-010",
+    "deck": "digests",
+    "tag": "Notion sharding",
+    "title": "Notion chose 480 shards because 480 divides well",
+    "body": "By mid-2020 Notion's Postgres monolith was straining: VACUUM stalled, and transaction ID wraparound, which stops all writes, threatened. They sharded the block table and related tables by workspace ID into 480 logical shards, each a Postgres schema, over 32 physical databases. 480 has many factors, so hosts can grow from 32 to 40 to 48 evenly. Migration: log writes to an audit table and replay them to shards, backfill for about three days, verify with dark reads, then switch during five minutes of downtime. Lesson: shard earlier.",
+    "points": [
+      "Limits set up front: 500 GB per table and 10 TB per physical database.",
+      "Logical replication could not keep up with block writes, so they used an audit log plus catch-up script.",
+      "Their advice: a backfill should compare record versions before writing old data.",
+      "A reverse audit log was ready in case they had to roll back to the monolith."
+    ],
+    "angle": "When choosing shard counts, pick a logical count with many divisors and map many logical shards per host, so rebalancing moves whole shards.",
+    "sources": [
+      {
+        "title": "Herding elephants: Lessons learned from sharding Postgres at Notion",
+        "publisher": "Notion Blog",
+        "url": "https://www.notion.com/blog/sharding-postgres-at-notion",
+        "date": "2021-10-06"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-011",
+    "deck": "digests",
+    "tag": "Discord messages",
+    "title": "Discord fixed hot partitions before swapping databases",
+    "body": "Discord stored trillions of messages in Cassandra, partitioned by channel and time bucket. By early 2022 it ran 177 nodes, and busy channels created hot partitions that slowed the cluster. Before switching databases, they added Rust data services that coalesce identical concurrent reads into one query, routed by consistent hashing on channel ID so duplicates reach the same instance. A Rust migrator cut the ScyllaDB migration estimate from three months to nine days. The new cluster uses 72 nodes, and historical-fetch p99 fell from 40-125 ms to 15 ms.",
+    "points": [
+      "Cassandra reads cost more than writes: they may touch the memtable and several SSTables.",
+      "Data services have one gRPC endpoint per query and no business logic.",
+      "The migrator peaked at 3.2 million messages per second, then stalled on uncompacted tombstones.",
+      "Insert p99 went from 5-70 ms on Cassandra to a steady 5 ms."
+    ],
+    "angle": "For a chat system, partition by channel plus time bucket, and put a coalescing layer in front of storage so one viral message cannot create a hot partition.",
+    "sources": [
+      {
+        "title": "How Discord Stores Trillions of Messages",
+        "publisher": "Discord Blog",
+        "url": "https://discord.com/blog/how-discord-stores-trillions-of-messages",
+        "date": "2023-03-06"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "dg-012",
+    "deck": "digests",
+    "tag": "Idempotency keys",
+    "title": "Stripe makes retries safe with idempotency keys",
+    "body": "A network call can fail before reaching the server, midway through the work, or after succeeding but before the reply arrives. Often the client cannot tell which, so a blind retry risks charging a customer twice. Stripe's answer is the idempotency key: the client generates a unique ID per operation and sends it in an Idempotency-Key header on the POST and every retry. The server ties the key to request state and returns the cached result if it already succeeded. Clients retry with exponential backoff plus random jitter.",
+    "points": [
+      "PUT and DELETE are idempotent by HTTP semantics; Stripe applies keys to POST requests.",
+      "Backoff waits grow roughly as 2^n after n failures.",
+      "Jitter spreads retries so recovering servers avoid a thundering herd.",
+      "Stripe's Ruby library retries automatically with a key, backoff, and jitter."
+    ],
+    "angle": "Any payment or order API in an interview should mention client-generated idempotency keys, stored server-side with the result, plus backoff with jitter.",
+    "sources": [
+      {
+        "title": "Designing robust and predictable APIs with idempotency",
+        "publisher": "Stripe Blog",
+        "url": "https://stripe.com/blog/idempotency",
+        "date": "2017-02-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  }
+]

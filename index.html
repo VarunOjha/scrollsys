@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>scrollsys</title>
+<meta name="description" content="Scroll short cards on system design and LLM inference.">
+<meta name="theme-color" content="#F4F2EE" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F1115" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="scrollsys">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <button class="top-btn" id="open-decks" aria-label="Decks and filters">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    <span id="feed-label">Mixed</span>
+  </button>
+  <span class="brand">scrollsys</span>
+  <span class="pos" id="pos" aria-live="polite"></span>
+</header>
+
+<main id="feed" class="feed" aria-label="Cards"></main>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<section class="sheet" id="sheet-more" role="dialog" aria-modal="true" aria-labelledby="more-title" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-body">
+    <p class="kicker" id="more-kicker"></p>
+    <h2 id="more-title"></h2>
+    <h3>Key points</h3>
+    <ol id="more-points"></ol>
+    <div class="angle"><strong>Interview angle</strong><p id="more-angle"></p></div>
+    <h3>Sources</h3>
+    <ul class="sources" id="more-sources"></ul>
+    <p class="checked" id="more-checked"></p>
+  </div>
+  <button class="btn ghost close" data-close>Back to cards</button>
+</section>
+
+<section class="sheet" id="sheet-feedback" role="dialog" aria-modal="true" aria-labelledby="fb-title" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-body">
+    <h2 id="fb-title">Feedback on this card</h2>
+    <p class="muted" id="fb-card"></p>
+    <div class="tags" id="fb-tags"></div>
+    <label for="fb-note">Note (optional)</label>
+    <textarea id="fb-note" rows="4" placeholder="What should change? What do you want next?"></textarea>
+    <button class="btn dark" id="fb-send">Send as GitHub issue</button>
+    <p class="muted center">Opens a pre-filled issue in the scrollsys repo. Each content update starts by reading open feedback.</p>
+  </div>
+  <button class="btn ghost close" data-close>Back to cards</button>
+</section>
+
+<section class="sheet tall" id="sheet-decks" role="dialog" aria-modal="true" aria-labelledby="decks-title" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-body">
+    <h2 id="decks-title">Decks</h2>
+    <div class="chips" id="filters"></div>
+    <div class="deck-grid" id="deck-grid"></div>
+    <button class="btn ghost" id="request-topic">+ Request a topic</button>
+    <button class="btn ghost" id="reset-progress">Reset read progress</button>
+  </div>
+  <button class="btn ghost close" data-close>Back to cards</button>
+</section>
+
+<section class="sheet" id="sheet-install" role="dialog" aria-modal="true" aria-labelledby="install-title" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-body">
+    <h2 id="install-title">Put scrollsys on your Home Screen</h2>
+    <p class="muted">It opens full-screen like an app and works offline.</p>
+    <ol class="steps">
+      <li><strong>Tap the Share button</strong> (square with an up-arrow) in Safari's toolbar.</li>
+      <li><strong>Choose "Add to Home Screen"</strong>. Scroll the sheet if you don't see it.</li>
+      <li><strong>Tap Add</strong>, then open scrollsys from the new icon.</li>
+    </ol>
+  </div>
+  <button class="btn dark close" data-close>Got it</button>
+</section>
+
+<script src="app.js" defer></script>
+</body>
+</html>

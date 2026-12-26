@@ -1,0 +1,346 @@
+[
+  {
+    "id": "ca-001",
+    "deck": "caching",
+    "tag": "Cache patterns",
+    "title": "Where the cache sits decides what goes stale",
+    "body": "Cache-aside (lazy loading): the app checks the cache, and on a miss reads the database and fills the cache itself. A miss costs three trips, and entries can go stale. Read-through moves that miss logic into the cache layer. Write-through updates cache and database on every write, so reads stay fresh, but a new empty node lacks data and rarely read items waste memory. Write-behind queues writes and flushes them later, coalescing repeated updates, which makes the cache the system of record until the queue drains.",
+    "points": [
+      "AWS: lazy loading caches only requested data, and a failed node just means higher latency while it refills.",
+      "AWS: write-through pays two trips per write; combine it with lazy loading and a TTL.",
+      "Coherence write-behind: the store never lags the cache by more than the configured write delay.",
+      "Write-behind needs database writes that never fail, or explicit rollback handling."
+    ],
+    "angle": "Default to cache-aside plus TTL. Propose write-behind only where the business accepts cluster-durable rather than disk-durable writes, and say so out loud.",
+    "sources": [
+      {
+        "title": "Caching strategies for Memcached (lazy loading, write-through, TTL)",
+        "publisher": "AWS ElastiCache docs",
+        "url": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Strategies.html",
+        "date": "2026"
+      },
+      {
+        "title": "Caching Data Sources (read-through, write-through, write-behind)",
+        "publisher": "Oracle Coherence 14.1.1 docs",
+        "url": "https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-applications/caching-data-sources.html",
+        "date": "2022"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-002",
+    "deck": "caching",
+    "tag": "Invalidation",
+    "title": "On write, delete the cache key; don't update it",
+    "body": "Facebook runs memcache as a demand-filled look-aside cache: on a write, the web server updates MySQL and then sends a delete for the key rather than the new value. Deletes are idempotent, so retries are harmless; concurrent sets can be reordered and leave an old value. To invalidate a whole group of keys, memcached's docs suggest a version key: embed its number in every data key and increment it. Old keys are never read again and fall off the LRU, costing one extra round trip per lookup.",
+    "points": [
+      "Memcache is not the source of truth, so evicting or deleting is always safe; it only adds database load.",
+      "Memcached cannot delete key groups atomically, hence the version-key namespace trick.",
+      "Version keys trade an extra cache read per request for O(1) bulk invalidation."
+    ],
+    "angle": "When asked how you keep cache and DB in sync, say: write DB, then delete key; let the next read refill. Then raise the fill race (next card).",
+    "sources": [
+      {
+        "title": "Scaling Memcache at Facebook (NSDI '13)",
+        "publisher": "USENIX / Facebook",
+        "url": "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf",
+        "date": "2013-04"
+      },
+      {
+        "title": "Memcached use cases: namespacing",
+        "publisher": "memcached docs",
+        "url": "https://docs.memcached.org/userguide/usecases/",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-003",
+    "deck": "caching",
+    "tag": "Fill race",
+    "title": "A slow cache fill can resurrect stale data",
+    "body": "Reader A misses, reads x=42 from the database, and is about to fill the cache. Meanwhile a writer sets x=43 and its invalidation reaches the cache first. A's fill then lands, so the cache holds 42 indefinitely. Meta's 2022 write-up walks through this exact race. Facebook's memcache fix was leases: a miss returns a 64-bit token bound to the key, a delete invalidates that token, and a late set carrying it is rejected. Versioned values also work: older data must never overwrite newer data.",
+    "points": [
+      "Leases behave like load-link/store-conditional for cache sets.",
+      "Meta raised TAO cache consistency from six nines to ten nines.",
+      "After five minutes, fewer than 1 in 10 billion TAO cache writes were inconsistent.",
+      "Polaris measures this by acting as a cache server that receives invalidations, then checking replicas."
+    ],
+    "angle": "Delete-on-write alone is not enough; a strong answer names the read-fill vs delete race and a fix: leases, version checks, or a short TTL as a backstop.",
+    "sources": [
+      {
+        "title": "Scaling Memcache at Facebook (NSDI '13)",
+        "publisher": "USENIX / Facebook",
+        "url": "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf",
+        "date": "2013-04"
+      },
+      {
+        "title": "Cache made consistent",
+        "publisher": "Engineering at Meta",
+        "url": "https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/",
+        "date": "2022-06-08"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-004",
+    "deck": "caching",
+    "tag": "Thundering herd",
+    "title": "Leases cut Facebook's herd peak from 17K to 1.3K qps",
+    "body": "A thundering herd happens when a hot key sees heavy reads and writes: each write invalidates it, and concurrent readers all miss and hit the database. Facebook's memcache by default hands out a lease token at most once every 10 seconds per key. Other readers get a short wait signal, retry, and usually find the value already set within milliseconds. Over a week on herd-prone keys, peak database queries fell from 17K/s to 1.3K/s. AWS calls this request coalescing: only one pending request per uncached resource.",
+    "points": [
+      "Databases are provisioned for peak load, so cutting the peak is the efficiency win.",
+      "Readers that tolerate staleness can take a recently deleted value marked stale instead of waiting.",
+      "Gutter, about 1% of servers, absorbs a failed server's keys and turns 10–25% of failures into hits.",
+      "AWS: during cache outages, cap the request rate sent downstream."
+    ],
+    "angle": "For a hot key under writes, propose single-flight refill (lease or lock) plus serve-stale. Quote the 17K to 1.3K result to show it matters.",
+    "sources": [
+      {
+        "title": "Scaling Memcache at Facebook (NSDI '13)",
+        "publisher": "USENIX / Facebook",
+        "url": "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf",
+        "date": "2013-04"
+      },
+      {
+        "title": "Caching challenges and strategies (Amazon Builders' Library)",
+        "publisher": "AWS",
+        "url": "https://builder.aws.com/content/3K9TeXp6strMiJ4vhakpRD7BQWO/caching-challenges-and-strategies",
+        "date": "2019-12-05"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-005",
+    "deck": "caching",
+    "tag": "Stampede",
+    "title": "Expire early, at random, to stop cache stampedes",
+    "body": "When a popular entry expires, every request that misses during recomputation rebuilds it: at 10 requests per second and a 3-second rebuild, 30 requests recompute the same item. Two cheap defenses exist. Add random jitter to TTLs so keys written together don't expire together. And expire probabilistically before the deadline: XFetch (VLDB 2015) recomputes early when now minus delta·beta·log(rand) reaches expiry, where delta is how long the last recompute took. Beta defaults to 1, and the exponential gap is provably optimal.",
+    "points": [
+      "Locking also works but doubles writes, needs a lock TTL, and serves nothing or stale data until the lock expires if the holder dies.",
+      "XFetch stores delta with the value; no coordination between servers is needed.",
+      "Raise beta for stronger stampede protection if earlier refreshes are acceptable.",
+      "AWS: TTL jitter also cuts cache CPU spent deleting expired keys."
+    ],
+    "angle": "Jitter fixes many keys expiring together; it does nothing for one hot key. For that, use early probabilistic refresh or single-flight.",
+    "sources": [
+      {
+        "title": "Optimal Probabilistic Cache Stampede Prevention (PVLDB 8(8))",
+        "publisher": "Vattani, Chierichetti, Lowenstein / VLDB",
+        "url": "https://cseweb.ucsd.edu/~avattani/papers/cache_stampede.pdf",
+        "date": "2015-04"
+      },
+      {
+        "title": "Database Caching Strategies Using Redis: Cache Validity (archived)",
+        "publisher": "AWS whitepaper",
+        "url": "https://web.archive.org/web/20240105020906/https://docs.aws.amazon.com/whitepapers/latest/database-caching-strategies-using-redis/cache-validity.html",
+        "date": "2021-03-08"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-006",
+    "deck": "caching",
+    "tag": "McSqueal",
+    "title": "Facebook invalidates caches from the database commit log",
+    "body": "At Facebook, SQL statements that change data also name the memcache keys to invalidate. A daemon called mcsqueal runs on every database, reads committed statements, extracts those deletes, and broadcasts them to every frontend cluster in the region. Batching deletes through mcrouter gave an 18x gain in median deletes per packet. Across regions, a writer in a replica region first sets a remote marker, so later misses read from the master region until replication catches up. Only 4% of issued deletes actually removed cached data.",
+    "points": [
+      "Keys are invalidated once the transaction commits, and lost or misrouted deletes can be replayed from the log.",
+      "Web-server broadcast was simpler but batched worse and often needed rolling restarts to fix misrouting.",
+      "Remote markers trade extra latency on a miss for fewer stale reads.",
+      "Cross-region deletes share the replication channel to save bandwidth."
+    ],
+    "angle": "Propose invalidating from the commit log rather than app servers: it batches better and lets you replay lost or misrouted deletes. Cite mcsqueal as precedent.",
+    "sources": [
+      {
+        "title": "Scaling Memcache at Facebook (NSDI '13)",
+        "publisher": "USENIX / Facebook",
+        "url": "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf",
+        "date": "2013-04"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-007",
+    "deck": "caching",
+    "tag": "Hot keys",
+    "title": "For hot keys, replicate instead of resharding",
+    "body": "One key can carry 20% of a memcached server's requests, so rehashing it elsewhere just moves the hotspot. Facebook's example: a server holds 100 items and answers 500K requests/s, each fetching all 100 keys. To reach 1M requests/s, splitting the keys across two servers splits every request in two, so each server still sees 1M requests/s. Replicating all 100 keys lets any replica answer, keeping each at 500K/s. AWS ElastiCache advises the same for hot Redis keys: copy them to several nodes, with the client writing every copy.",
+    "points": [
+      "Facebook clients pick a replica by their own IP address.",
+      "Replication means every invalidation must reach all replicas.",
+      "Detect Redis hot keys with --hotkeys when an LFU eviction policy is set.",
+      "Big lists or sets live on one node; spread data across many discrete keys."
+    ],
+    "angle": "When an interviewer adds a celebrity user, say: detect hot keys, replicate them (key#1..key#N), read a random copy, and fan out deletes to every copy.",
+    "sources": [
+      {
+        "title": "Scaling Memcache at Facebook (NSDI '13)",
+        "publisher": "USENIX / Facebook",
+        "url": "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf",
+        "date": "2013-04"
+      },
+      {
+        "title": "ElastiCache Well-Architected Lens: Performance Efficiency Pillar",
+        "publisher": "AWS ElastiCache docs",
+        "url": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/PerformanceEfficiencyPillar.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-008",
+    "deck": "caching",
+    "tag": "Eviction",
+    "title": "Redis LRU is a sampled guess, not an exact list",
+    "body": "Redis skips exact LRU because it costs more memory. On eviction it samples a few keys (maxmemory-samples, default 5) and evicts the one idle longest, keeping a pool of good candidates since Redis 3.0. Raising samples to 10 nearly matches true LRU at some CPU cost. LFU, added in 4.0, uses a Morris counter of a few bits that by default saturates near one million hits and decays every minute, so once-popular keys can age out. The noeviction policy rejects new writes instead.",
+    "points": [
+      "allkeys-lru is the suggested default when a subset of keys gets most traffic.",
+      "volatile-* policies act like noeviction if no keys have a TTL.",
+      "ElastiCache's default policy is volatile-lru.",
+      "Watch keyspace_hits, keyspace_misses and evicted_keys to judge the policy."
+    ],
+    "angle": "Pick allkeys-lru for a pure cache, allkeys-lfu for skewed long-lived popularity, and never noeviction on a cache unless write errors are acceptable.",
+    "sources": [
+      {
+        "title": "Key eviction",
+        "publisher": "Redis docs",
+        "url": "https://redis.io/docs/latest/develop/reference/eviction/",
+        "date": "2026"
+      },
+      {
+        "title": "ElastiCache Well-Architected Lens: Performance Efficiency Pillar",
+        "publisher": "AWS ElastiCache docs",
+        "url": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/PerformanceEfficiencyPillar.html",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-009",
+    "deck": "caching",
+    "tag": "Persistence",
+    "title": "Redis can persist, but a cache isn't your database",
+    "body": "Redis offers RDB snapshots, an append-only file (AOF), both, or none. RDB forks a child to write point-in-time snapshots, usually every five minutes or more, so a crash loses minutes of writes, and forking a big dataset can pause clients for up to a second. AOF logs every write; with the default fsync every second you lose about one second. Redis suggests both for PostgreSQL-like safety. Pure caches sometimes disable persistence, since evicted entries are copies that can be refetched.",
+    "points": [
+      "appendfsync always is very safe but very slow; no leaves flushing to the OS, typically every 30 seconds on Linux.",
+      "AOF files are larger than RDB, and RDB restarts faster on big datasets.",
+      "On restart with both enabled, Redis loads the AOF because it is most complete."
+    ],
+    "angle": "If Redis holds data you can't rebuild (sessions, rate limits, queues), say which persistence mode and what loss window you accept; otherwise treat it as disposable.",
+    "sources": [
+      {
+        "title": "Redis persistence",
+        "publisher": "Redis docs",
+        "url": "https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/",
+        "date": "2026"
+      },
+      {
+        "title": "Key eviction",
+        "publisher": "Redis docs",
+        "url": "https://redis.io/docs/latest/develop/reference/eviction/",
+        "date": "2026"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-010",
+    "deck": "caching",
+    "tag": "CDN caching",
+    "title": "CDN cache keys set hit rate; SWR hides origin latency",
+    "body": "Cloudflare's default cache key is the full URL, query string included, plus a few headers such as the client's Origin. Every header, cookie, or query parameter you add to the key fragments the cache and can lower the hit rate; ignoring the query string merges variants. Freshness comes from Cache-Control. With stale-while-revalidate, the first request after expiry now gets the stale copy, marked UPDATING, while Cloudflare refetches in the background. stale-if-error serves stale content when the origin returns a 5xx.",
+    "points": [
+      "s-maxage overrides max-age in shared caches and disables stale-while-revalidate.",
+      "stale-if-error triggers on 5xx only; a 404 does not count.",
+      "Header, cookie, and query-parameter cache keys are Enterprise-only; ignore and sort query string are on all plans."
+    ],
+    "angle": "For a read-heavy API behind a CDN, design the cache key first (what varies the response?), then pair max-age with stale-while-revalidate; on Cloudflare, s-maxage disables it.",
+    "sources": [
+      {
+        "title": "Cache keys",
+        "publisher": "Cloudflare docs",
+        "url": "https://developers.cloudflare.com/cache/how-to/cache-keys/",
+        "date": "2026-10-30"
+      },
+      {
+        "title": "Origin Cache Control",
+        "publisher": "Cloudflare docs",
+        "url": "https://developers.cloudflare.com/cache/concepts/cache-control/",
+        "date": "2026-06-30"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-011",
+    "deck": "caching",
+    "tag": "Negative caching",
+    "title": "Cache 'not found' and errors too, with their own TTL",
+    "body": "If only successful responses are cached, every lookup for a missing item, or against a failing dependency, goes straight downstream. Amazon's Builders' Library advises a negative cache with its own TTL and making sure something lands in the cache even on errors; Amazon has seen failures to cache negative responses raise failure rates. A related pattern uses two TTLs: refresh after the soft TTL, but keep serving the old value until the hard TTL if the refresh fails.",
+    "points": [
+      "Decide per call whether clients are better off with stale data or with errors.",
+      "An unexpected shift in hit rate can overload a dependency scaled down for the cache.",
+      "AWS warns about services that become 'addicted to' their cache."
+    ],
+    "angle": "Mention negative caching when the design has lookups by user-supplied keys (short links, usernames); it blocks miss floods on keys that don't exist.",
+    "sources": [
+      {
+        "title": "Caching challenges and strategies (Amazon Builders' Library)",
+        "publisher": "AWS",
+        "url": "https://builder.aws.com/content/3K9TeXp6strMiJ4vhakpRD7BQWO/caching-challenges-and-strategies",
+        "date": "2019-12-05"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  },
+  {
+    "id": "ca-012",
+    "deck": "caching",
+    "tag": "Zerodha Kite",
+    "title": "Zerodha serves all Kite data from RAM caches",
+    "body": "On Zerodha's Kite trading platform, orders, positions and portfolio all come from a hot Redis cache. A separate asynchronous service fills it; a request does an O(1) lookup and writes the stored bytes straight to the HTTP response, with no JSON serialisation in the hot path. Disk persistence is off, which saves performance and 2x RAM; multiple independent instances give availability. Kite also sends E-Tags, so unchanged responses become a 304. CTO Kailash Nadh suggests loading rarely changing tables into in-process maps at boot.",
+    "points": [
+      "Redis holds a day's data for millions of users in a few hundred GB.",
+      "An E-Tag map in Redis is keyed per user per resource; deleting a tag forces a full 200.",
+      "Console reports cache results in a separate Postgres DB, dropped and recreated nightly.",
+      "Kite's E-Tag/304 scheme saves terabytes of bandwidth every month."
+    ],
+    "angle": "A real multi-tier answer: in-process map for small static data, Redis for per-user hot data, HTTP E-Tags at the client. Showing only one trading day's data bounds what must stay in RAM.",
+    "sources": [
+      {
+        "title": "Scaling with common sense",
+        "publisher": "Zerodha Tech Blog (Kailash Nadh)",
+        "url": "https://zerodha.tech/blog/scaling-with-common-sense/",
+        "date": "2020-06-14"
+      },
+      {
+        "title": "Working with PostgreSQL",
+        "publisher": "Zerodha Tech Blog",
+        "url": "https://zerodha.tech/blog/working-with-postgresql/",
+        "date": "2021-04-22"
+      }
+    ],
+    "checked": "2026-12-26",
+    "series": null
+  }
+]
